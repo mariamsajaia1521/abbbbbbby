@@ -1004,7 +1004,7 @@ export async function savePetTag(
   }
 }
 
-async function syncSosAlertForTag(tag: PetTag): Promise<void> {
+export async function syncSosAlertForTag(tag: PetTag): Promise<void> {
   const alertRef = doc(db, "sos_alerts", tag.id);
   const path = `sos_alerts/${tag.id}`;
   if (!tag.active || !tag.lost_mode) {
@@ -1016,8 +1016,22 @@ async function syncSosAlertForTag(tag: PetTag): Promise<void> {
     return;
   }
   try {
-    const existingSnap = await getDoc(alertRef);
-    const prev = existingSnap.exists() ? existingSnap.data() : null;
+    let existingSnap: Awaited<ReturnType<typeof getDoc>> | null = null;
+    try {
+      existingSnap = await getDoc(alertRef);
+    } catch (err) {
+      const code =
+        typeof err === "object" && err && "code" in err
+          ? String((err as { code?: unknown }).code)
+          : "";
+      if (code !== "permission-denied" && code !== "not-found") {
+        throw err;
+      }
+    }
+    const prev =
+      existingSnap && existingSnap.exists()
+        ? (existingSnap.data() as Record<string, unknown>)
+        : null;
     const lostSince =
       prev && prev.active === true && typeof prev.lost_since === "string"
         ? prev.lost_since
@@ -1036,7 +1050,7 @@ async function syncSosAlertForTag(tag: PetTag): Promise<void> {
       active: true,
       lost_since: lostSince,
     };
-    if (existingSnap.exists()) {
+    if (existingSnap && existingSnap.exists()) {
       await updateDoc(alertRef, {
         ...payload,
         updatedAt: serverTimestamp(),
@@ -1254,9 +1268,20 @@ export async function claimVoucher(
   const voucherId = `${owner}_${boothId}`;
   const path = `user_vouchers/${voucherId}`;
   try {
-    const existingSnap = await getDoc(doc(db, "user_vouchers", voucherId));
-    if (existingSnap.exists()) {
-      const raw = existingSnap.data();
+    let existingSnap: Awaited<ReturnType<typeof getDoc>> | null = null;
+    try {
+      existingSnap = await getDoc(doc(db, "user_vouchers", voucherId));
+    } catch (err) {
+      const code =
+        typeof err === "object" && err && "code" in err
+          ? String((err as { code?: unknown }).code)
+          : "";
+      if (code !== "permission-denied" && code !== "not-found") {
+        throw err;
+      }
+    }
+    if (existingSnap && existingSnap.exists()) {
+      const raw = existingSnap.data() as Record<string, unknown>;
       return {
         id: existingSnap.id,
         owner_id: String(raw.owner_id),

@@ -26,18 +26,21 @@ export function PublicTagPage({
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
-    setError("");
-    void getPetTagPublic(tagId)
-      .then((result) => {
-        if (active) setTag(result);
-      })
-      .catch((cause) => {
-        if (active) setError(errorMessage(cause));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+    const load = () => {
+      setLoading(true);
+      setError("");
+      void getPetTagPublic(tagId)
+        .then((result) => {
+          if (active) setTag(result);
+        })
+        .catch((cause) => {
+          if (active) setError(errorMessage(cause));
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+    };
+    load();
     return () => {
       active = false;
     };

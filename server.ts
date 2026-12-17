@@ -23,7 +23,7 @@ createServer(async (request, response) => {
   response.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
   response.setHeader(
     "Permissions-Policy",
-    "geolocation=*, publickey-credentials-get=*, camera=(), microphone=()",
+    "geolocation=*, publickey-credentials-get=*, publickey-credentials-create=*, camera=(), microphone=()",
   );
   if (!["GET", "HEAD"].includes(request.method || "")) {
     response.writeHead(405, { Allow: "GET, HEAD" });

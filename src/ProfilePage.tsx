@@ -215,7 +215,12 @@ export function ProfilePage({
         data.petTag,
       );
       await onRefresh();
-      setTagNotice("QR საყელო შენახულია და მზადაა სკანირებისთვის.");
+      setTagModalOpen(false);
+      setTagNotice(
+        tagLostMode
+          ? "SOS რეჟიმი ჩართულია! შეტყობინება გაეგზავნა PetLog-ის ყველა მომხმარებელს."
+          : "QR საყელო შენახულია და მზადაა სკანირებისთვის.",
+      );
     } catch (cause) {
       setTagError(errorMessage(cause));
     } finally {
@@ -597,9 +602,9 @@ export function ProfilePage({
                   key={data.petTag.id}
                   ref={qrSvgRef}
                   value={buildPublicTagUrl(data.petTag.id)}
-                  size={128}
+                  size={144}
                   level="M"
-                  marginSize={1}
+                  marginSize={2}
                   title={`${pet.name} QR საყელო`}
                 />
               </div>
@@ -614,8 +619,8 @@ export function ProfilePage({
                 </small>
                 {isPrivatePreviewHost() && (
                   <small className="collar-public-hint">
-                    სკანირებისთვის გამოიყენება საჯარო მისამართი:{" "}
-                    {buildPublicTagUrl(data.petTag.id)}
+                    ლოკალურ მისამართზე ტელეფონით სკანირებისთვის საჭიროა
+                    გამოქვეყნებული მისამართი: {buildPublicTagUrl(data.petTag.id)}
                   </small>
                 )}
                 <div className="collar-tag-buttons">
@@ -679,11 +684,27 @@ export function ProfilePage({
                 onClick={() => {
                   setTagError("");
                   setTagNotice("");
+                  setTagActive(true);
+                  setTagLostMode(false);
                   setTagModalOpen(true);
                 }}
               >
                 <QrCode size={17} />
                 QR საყელოს გააქტიურება
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                onClick={() => {
+                  setTagError("");
+                  setTagNotice("");
+                  setTagActive(true);
+                  setTagLostMode(true);
+                  setTagModalOpen(true);
+                }}
+              >
+                <AlertTriangle size={16} />
+                SOS · ცხოველი დაიკარგა
               </Button>
             </div>
           )}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   enableBiometric,
   isBiometricSupported,
@@ -33,8 +33,6 @@ export function LockScreen({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [shake, setShake] = useState(false);
-  const biometricAttemptedRef = useRef(false);
-
   const attemptBiometric = useCallback(async () => {
     if (!config.biometricEnabled || busy) return;
     setBusy(true);
@@ -45,6 +43,7 @@ export function LockScreen({
         onUnlock();
         return;
       }
+      setError("Face ID ვერ დადასტურდა. სცადე თავიდან ან შეიყვანე კოდი.");
     } catch (cause) {
       const raw = cause instanceof Error ? cause.message : "";
       setError(raw.replace(/^USER:/, "") || "Face ID ვერ დადასტურდა. შეიყვანე კოდი.");
@@ -52,13 +51,6 @@ export function LockScreen({
       setBusy(false);
     }
   }, [config.biometricEnabled, busy, uid, onUnlock]);
-
-  useEffect(() => {
-    if (config.biometricEnabled && !biometricAttemptedRef.current) {
-      biometricAttemptedRef.current = true;
-      void attemptBiometric();
-    }
-  }, [config.biometricEnabled, attemptBiometric]);
 
   const checkPin = useCallback(
     async (candidate: string) => {

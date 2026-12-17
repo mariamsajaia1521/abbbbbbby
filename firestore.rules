@@ -470,7 +470,9 @@ service cloud.firestore {
     }
 
     match /user_vouchers/{voucherId} {
-      allow get: if isValidId(voucherId) && isOwner(existing().owner_id);
+      allow get: if isValidId(voucherId) && isVerified() && (
+        resource == null || existing().owner_id == request.auth.uid
+      );
       allow list: if isVerified() && existing().owner_id == request.auth.uid;
       allow create: if isValidId(voucherId) &&
         isVerified() &&
@@ -533,7 +535,7 @@ service cloud.firestore {
 
     match /pet_tags/{tagId} {
       allow get: if isValidId(tagId) && (
-        existing().active == true || isOwner(existing().owner_id)
+        resource == null || existing().active == true || isOwner(existing().owner_id)
       );
       allow list: if isVerified() && existing().owner_id == request.auth.uid;
       allow create: if isValidId(tagId) &&
@@ -608,7 +610,7 @@ service cloud.firestore {
 
     match /sos_alerts/{alertId} {
       allow get: if isValidId(alertId) && isVerified() && (
-        existing().active == true || existing().owner_id == request.auth.uid
+        resource == null || existing().active == true || existing().owner_id == request.auth.uid
       );
       allow list: if isVerified() && (
         existing().active == true || existing().owner_id == request.auth.uid

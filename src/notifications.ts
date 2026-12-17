@@ -122,16 +122,28 @@ export async function sendSosSystemNotification(
   const icon = `${import.meta.env.BASE_URL || "/"}app-logo.png`;
 
   try {
-    const registration =
+    let registration =
       (await ensureNotifyWorkerRegistered()) ||
       (await navigator.serviceWorker?.getRegistration?.().catch(() => null));
-    if (registration && typeof registration.showNotification === "function") {
+    if (registration && !registration.active && navigator.serviceWorker?.ready) {
+      const readyReg = await Promise.race([
+        navigator.serviceWorker.ready,
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000)),
+      ]);
+      if (readyReg) registration = readyReg;
+    }
+    if (
+      registration &&
+      registration.active &&
+      typeof registration.showNotification === "function"
+    ) {
       await registration.showNotification(title, {
         body: details,
         icon,
         badge: icon,
         tag: `sos-${alert.tag_id}`,
         renotify: true,
+        requireInteraction: true,
         data: { url: targetUrl, tagId: alert.tag_id },
       } as NotificationOptions);
       return;

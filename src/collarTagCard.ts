@@ -146,12 +146,17 @@ export async function downloadCollarTagPng(
   ctx.stroke();
 
   if (qrSvgElement) {
-    const xml = new XMLSerializer().serializeToString(qrSvgElement);
+    const clonedSvg = qrSvgElement.cloneNode(true) as SVGSVGElement;
+    clonedSvg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    clonedSvg.setAttribute("width", String(qrSize));
+    clonedSvg.setAttribute("height", String(qrSize));
+    const xml = new XMLSerializer().serializeToString(clonedSvg);
     const svgBlob = new Blob([xml], { type: "image/svg+xml;charset=utf-8" });
     const svgUrl = URL.createObjectURL(svgBlob);
     try {
       const qrImg = await loadImage(svgUrl);
       if (qrImg) {
+        await qrImg.decode?.().catch(() => undefined);
         ctx.drawImage(qrImg, qrX + 24, qrY + 24, qrSize, qrSize);
       }
     } finally {

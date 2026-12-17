@@ -18,6 +18,7 @@ import {
   getProfile,
   saveProfile,
   subscribeCommunitySosAlerts,
+  syncSosAlertForTag,
 } from "./api";
 import {
   hasLockPromptCompleted,
@@ -443,16 +444,35 @@ function Workspace({
     () => !loadLockConfig(user.uid) && !hasLockPromptCompleted(user.uid),
   );
   const [sosAlerts, setSosAlerts] = useState<SosAlert[]>([]);
+  const [sosLoaded, setSosLoaded] = useState(false);
+  const [sosError, setSosError] = useState("");
   const [seenSosKeys, setSeenSosKeys] = useState<Set<string>>(() =>
     loadSeenSosKeys(user.uid),
   );
   const [notificationsOpen, setNotificationsOpen] = useState(false);
-  const [dismissedBannerKey, setDismissedBannerKey] = useState("");
+  const [dismissedBannerKeys, setDismissedBannerKeys] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [notifPermission, setNotifPermission] =
     useState<BrowserNotificationState>(getBrowserNotificationState);
+  const [notifPromptDismissed, setNotifPromptDismissed] = useState<boolean>(
+    () => {
+      try {
+        return (
+          localStorage.getItem(`petlog:notif_prompt_dismissed:${user.uid}`) ===
+          "1"
+        );
+      } catch {
+        return false;
+      }
+    },
+  );
   const [notifBusy, setNotifBusy] = useState(false);
   const notificationsOpenRef = useRef(false);
   notificationsOpenRef.current = notificationsOpen;
+  const initialSosLoadedRef = useRef(false);
+  const knownSosKeysRef = useRef<Set<string>>(new Set());
+  const syncedLostTagsRef = useRef<Set<string>>(new Set());
   const hiddenAtRef = useRef<number | null>(null);
   const sequence = useRef(0);
   const currentPetRef = useRef(pet.id);
@@ -463,31 +483,65 @@ function Workspace({
     if (getBrowserNotificationState() === "granted") {
       void ensureNotifyWorkerRegistered();
     }
+    const syncNotifState = () => {
+      if (document.visibilityState === "visible") {
+        setNotifPermission(getBrowserNotificationState());
+      }
+    };
+    document.addEventListener("visibilitychange", syncNotifState);
+    return () => document.removeEventListener("visibilitychange", syncNotifState);
   }, []);
 
   useEffect(() => {
     if (!user.uid || !user.emailVerified) return;
+    initialSosLoadedRef.current = false;
+    knownSosKeysRef.current = new Set();
+    setSosLoaded(false);
+    setSosError("");
     const unsubscribe = subscribeCommunitySosAlerts(
       (alerts) => {
         setSosAlerts(alerts);
+        setSosLoaded(true);
+        setSosError("");
         if (notificationsOpenRef.current) {
           setSeenSosKeys(markSosAlertsSeen(user.uid, alerts));
         }
-        const pushed = loadPushedSosKeys(user.uid);
-        const freshKeys: string[] = [];
-        for (const alert of alerts) {
-          const key = sosAlertKey(alert);
-          if (!pushed.has(key)) {
-            freshKeys.push(key);
-            void sendSosSystemNotification(alert);
+
+        const newlyArrived = alerts.filter(
+          (alert) => !knownSosKeysRef.current.has(sosAlertKey(alert)),
+        );
+        knownSosKeysRef.current = new Set(alerts.map(sosAlertKey));
+
+        if (initialSosLoadedRef.current) {
+          const liveOther = newlyArrived.find(
+            (alert) => alert.owner_id !== user.uid,
+          );
+          if (liveOther) {
+            setToast(
+              `SOS · დაკარგულია ${liveOther.pet_name}! (${liveOther.city || "საქართველო"})`,
+            );
           }
         }
-        if (freshKeys.length > 0) {
-          markSosAlertsPushed(user.uid, freshKeys);
+        initialSosLoadedRef.current = true;
+
+        if (getBrowserNotificationState() === "granted") {
+          const pushed = loadPushedSosKeys(user.uid);
+          const freshKeys: string[] = [];
+          for (const alert of alerts) {
+            const key = sosAlertKey(alert);
+            if (!pushed.has(key)) {
+              freshKeys.push(key);
+              void sendSosSystemNotification(alert);
+            }
+          }
+          if (freshKeys.length > 0) {
+            markSosAlertsPushed(user.uid, freshKeys);
+          }
         }
       },
-      () => {
-        // Structured Firestore error already logged by subscribeCommunitySosAlerts
+      (cause) => {
+        setSosLoaded(true);
+        setSosError(errorMessage(cause));
       },
     );
     return () => unsubscribe();
@@ -535,6 +589,24 @@ function Workspace({
       ++sequence.current;
     };
   }, [refresh]);
+  useEffect(() => {
+    const tag = data.petTag;
+    if (
+      loadedFor !== pet.id ||
+      !tag?.active ||
+      !tag.lost_mode ||
+      !sosLoaded ||
+      sosError ||
+      syncedLostTagsRef.current.has(tag.id)
+    ) {
+      return;
+    }
+    if (!sosAlerts.some((alert) => alert.tag_id === tag.id)) {
+      syncedLostTagsRef.current.add(tag.id);
+      void syncSosAlertForTag(tag).catch(() => undefined);
+    }
+  }, [loadedFor, pet.id, data.petTag, sosLoaded, sosError, sosAlerts]);
+
   const tracker = useWalkTracker(pet, data.walks, refresh, page === "walk");
   useEffect(() => {
     const listener = () => setPage(currentPage());
@@ -655,12 +727,12 @@ function Workspace({
     sosAlerts.find(
       (alert) =>
         alert.owner_id !== user.uid &&
-        sosAlertKey(alert) !== dismissedBannerKey,
+        !dismissedBannerKeys.has(sosAlertKey(alert)),
     ) ||
     sosAlerts.find(
       (alert) =>
         !seenSosKeys.has(sosAlertKey(alert)) &&
-        sosAlertKey(alert) !== dismissedBannerKey,
+        !dismissedBannerKeys.has(sosAlertKey(alert)),
     ) ||
     null;
 
@@ -680,6 +752,18 @@ function Workspace({
       setNotifPermission(next);
       if (next === "granted") {
         setToast("მოწყობილობის ნოთიფიქეიშენები ჩართულია.");
+        const pushed = loadPushedSosKeys(user.uid);
+        const freshKeys: string[] = [];
+        for (const alert of sosAlerts) {
+          const key = sosAlertKey(alert);
+          if (!pushed.has(key)) {
+            freshKeys.push(key);
+            void sendSosSystemNotification(alert);
+          }
+        }
+        if (freshKeys.length > 0) {
+          markSosAlertsPushed(user.uid, freshKeys);
+        }
       }
     } finally {
       setNotifBusy(false);
@@ -841,10 +925,65 @@ function Workspace({
             <LiveSosBanner
               alert={bannerAlert}
               isOwnPet={bannerAlert.owner_id === user.uid}
+              showEnableNotif={notifPermission === "default"}
+              onEnableNotif={() => void handleEnableNotifications()}
               onOpenTag={onPreviewTag}
-              onDismiss={() => setDismissedBannerKey(sosAlertKey(bannerAlert))}
+              onDismiss={() =>
+                setDismissedBannerKeys((prev) => {
+                  const next = new Set(prev);
+                  next.add(sosAlertKey(bannerAlert));
+                  return next;
+                })
+              }
             />
           )}
+          {!bannerAlert &&
+            notifPermission === "default" &&
+            !notifPromptDismissed && (
+              <div
+                className="notif-permission-box"
+                style={{ marginBottom: 18 }}
+              >
+                <div className="notif-permission-copy">
+                  <Bell size={18} />
+                  <div>
+                    <strong>ჩართე SOS ნოთიფიქეიშენები</strong>
+                    <p>
+                      თუ ვინმეს ძაღლი ან კატა დაიკარგება, მაშინვე მიიღებ
+                      შეტყობინებას.
+                    </p>
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    busy={notifBusy}
+                    onClick={() => void handleEnableNotifications()}
+                  >
+                    <Bell size={15} />
+                    ჩართვა
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() => {
+                      setNotifPromptDismissed(true);
+                      try {
+                        localStorage.setItem(
+                          `petlog:notif_prompt_dismissed:${user.uid}`,
+                          "1",
+                        );
+                      } catch {
+                        // ignore storage quota
+                      }
+                    }}
+                  >
+                    მოგვიანებით
+                  </Button>
+                </div>
+              </div>
+            )}
           {content}
           <footer className="workspace-footer">
             <span>პატარა მეგობარი. მთელი სიყვარული.</span>
@@ -936,6 +1075,7 @@ function Workspace({
           seenKeys={seenSosKeys}
           notifPermission={notifPermission}
           notifBusy={notifBusy}
+          sosError={sosError}
           onRequestNotif={handleEnableNotifications}
           onOpenTag={onPreviewTag}
           onClose={() => setNotificationsOpen(false)}

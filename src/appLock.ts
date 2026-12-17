@@ -4,6 +4,7 @@ export type AppLockConfig = {
   pinLength: number;
   biometricEnabled: boolean;
   credentialId: string | null;
+  rpId?: string | null;
   autoLock: boolean;
   updatedAt: string;
 };
@@ -75,6 +76,38 @@ function isEmbeddedFrame(): boolean {
   return typeof window !== "undefined" && window.self !== window.top;
 }
 
+function isWebAuthnPolicyAllowed(): boolean {
+  if (typeof document === "undefined") return false;
+  const policy = (
+    document as unknown as {
+      permissionsPolicy?: { allowsFeature?: (feature: string) => boolean };
+    }
+  ).permissionsPolicy;
+  if (policy && typeof policy.allowsFeature === "function") {
+    try {
+      if (!policy.allowsFeature("publickey-credentials-get")) {
+        return false;
+      }
+      if (!policy.allowsFeature("publickey-credentials-create")) {
+        return false;
+      }
+    } catch {
+      // Ignore unknown feature names in older browsers
+    }
+  }
+  return true;
+}
+
+function hasWebAuthnBasics(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    window.isSecureContext &&
+    typeof window.PublicKeyCredential !== "undefined" &&
+    typeof navigator.credentials?.create === "function" &&
+    typeof navigator.credentials?.get === "function"
+  );
+}
+
 async function sha256Hex(value: string): Promise<string> {
   if (typeof window === "undefined" || !window.crypto?.subtle) {
     throw new Error("USER:ბრაუზერი ვერ უზრუნველყოფს კოდის დაშიფვრას (საჭიროა HTTPS).");
@@ -104,6 +137,7 @@ export function loadLockConfig(uid: string): AppLockConfig | null {
       biometricEnabled: Boolean(parsed.biometricEnabled && parsed.credentialId),
       credentialId:
         typeof parsed.credentialId === "string" ? parsed.credentialId : null,
+      rpId: typeof parsed.rpId === "string" ? parsed.rpId : null,
       autoLock: parsed.autoLock !== false,
       updatedAt: String(parsed.updatedAt || ""),
     };
@@ -138,6 +172,7 @@ export async function setUserPin(
     pinLength: pin.length,
     biometricEnabled: existing?.biometricEnabled || false,
     credentialId: existing?.credentialId || null,
+    rpId: existing?.rpId || null,
     autoLock: existing ? existing.autoLock : true,
     updatedAt: new Date().toISOString(),
   };
@@ -171,6 +206,7 @@ export function disableBiometric(uid: string): AppLockConfig | null {
     ...existing,
     biometricEnabled: false,
     credentialId: null,
+    rpId: null,
     updatedAt: new Date().toISOString(),
   };
   saveLockConfig(uid, next);
@@ -183,12 +219,7 @@ export function disableAppLock(uid: string): void {
 }
 
 export async function isBiometricSupported(): Promise<boolean> {
-  if (
-    typeof window === "undefined" ||
-    !window.isSecureContext ||
-    typeof window.PublicKeyCredential === "undefined" ||
-    typeof navigator.credentials?.create !== "function"
-  ) {
+  if (!hasWebAuthnBasics() || !isWebAuthnPolicyAllowed()) {
     return false;
   }
   try {
@@ -206,8 +237,7 @@ export async function enableBiometric(
   if (!existing) {
     throw new Error("USER:Face ID-ის ჩასართავად ჯერ დააყენე შენი სასურველი კოდი.");
   }
-  const supported = await isBiometricSupported();
-  if (!supported) {
+  if (!hasWebAuthnBasics() || !isWebAuthnPolicyAllowed()) {
     throw new Error(
       isEmbeddedFrame()
         ? "USER:ბრაუზერის პრევიუ ფანჯარაში Face ID მიუწვდომელია. გახსენი აპლიკაცია ცალკე Safari/Chrome-ში."
@@ -218,12 +248,13 @@ export async function enableBiometric(
     const challenge = new Uint8Array(32);
     window.crypto.getRandomValues(challenge);
     const userIdBytes = new TextEncoder().encode(uid.slice(0, 64));
+    const rpId = window.location.hostname;
     const credential = (await navigator.credentials.create({
       publicKey: {
         challenge,
         rp: {
           name: "PetLog",
-          id: window.location.hostname,
+          id: rpId,
         },
         user: {
           id: userIdBytes,
@@ -252,19 +283,19 @@ export async function enableBiometric(
       ...existing,
       biometricEnabled: true,
       credentialId: toBase64Url(credential.rawId),
+      rpId,
       updatedAt: new Date().toISOString(),
     };
     saveLockConfig(uid, next);
     return next;
   } catch (cause) {
     if (cause instanceof Error && cause.message.startsWith("USER:")) throw cause;
-    const domName =
-      cause instanceof DOMException ? cause.name : "";
+    const domName = cause instanceof DOMException ? cause.name : "";
     if (domName === "NotAllowedError" || domName === "SecurityError") {
       throw new Error(
         isEmbeddedFrame()
           ? "USER:პრევიუ ფანჯარაში Face ID დაბლოკილია. გახსენი აპლიკაცია ცალკე Safari-ში ან Chrome-ში, თუმცა კოდი აქაც იმუშავებს."
-          : "USER:Face ID დადასტურება გაუქმდა ან დაბლოკილია ბრაუზერში.",
+          : "USER:Face ID დადასტურება გაუქმდა ან ბრაუზერმა მოითხოვა ხელახალი შეხება. დააჭირე „Face ID-ის ჩართვა“-ს.",
       );
     }
     throw new Error("USER:Face ID ვერ ჩაირთო. შეგიძლია გამოიყენო შენი არჩეული კოდი.");
@@ -274,12 +305,18 @@ export async function enableBiometric(
 export async function verifyBiometric(uid: string): Promise<boolean> {
   const existing = loadLockConfig(uid);
   if (!existing?.biometricEnabled || !existing.credentialId) return false;
-  if (
-    typeof window === "undefined" ||
-    !window.isSecureContext ||
-    typeof navigator.credentials?.get !== "function"
-  ) {
-    throw new Error("USER:Face ID ამ გარემოში მიუწვდომელია. შეიყვანე კოდი.");
+  if (!hasWebAuthnBasics() || !isWebAuthnPolicyAllowed()) {
+    throw new Error(
+      isEmbeddedFrame()
+        ? "USER:პრევიუ ფანჯარაში Face ID შეზღუდულია. განბლოკე კოდით ან გახსენი აპი ცალკე ბრაუზერში."
+        : "USER:Face ID ამ გარემოში მიუწვდომელია. შეიყვანე კოდი.",
+    );
+  }
+  const currentRpId = window.location.hostname;
+  if (existing.rpId && existing.rpId !== currentRpId) {
+    throw new Error(
+      "USER:Face ID სხვა მისამართზე იყო ჩართული. განბლოკე კოდით და თავიდან ჩართე Face ID პროფილიდან.",
+    );
   }
   try {
     const challenge = new Uint8Array(32);
@@ -287,10 +324,12 @@ export async function verifyBiometric(uid: string): Promise<boolean> {
     const assertion = await navigator.credentials.get({
       publicKey: {
         challenge,
+        rpId: currentRpId,
         allowCredentials: [
           {
             type: "public-key",
             id: fromBase64Url(existing.credentialId),
+            transports: ["internal"],
           },
         ],
         userVerification: "required",
@@ -301,7 +340,11 @@ export async function verifyBiometric(uid: string): Promise<boolean> {
   } catch (cause) {
     const domName = cause instanceof DOMException ? cause.name : "";
     if (domName === "NotAllowedError") {
-      return false;
+      throw new Error(
+        isEmbeddedFrame()
+          ? "USER:პრევიუ ფანჯარაში Face ID დაბლოკილია. განბლოკე კოდით ან გახსენი აპი ცალკე ბრაუზერში."
+          : "USER:Face ID ვერ დადასტურდა ან გაუქმდა. სცადე თავიდან ან შეიყვანე კოდი.",
+      );
     }
     if (domName === "SecurityError") {
       throw new Error(
@@ -310,6 +353,6 @@ export async function verifyBiometric(uid: string): Promise<boolean> {
           : "USER:Face ID მიუწვდომელია. შეიყვანე კოდი.",
       );
     }
-    return false;
+    throw new Error("USER:Face ID ვერ დადასტურდა. შეიყვანე კოდი.");
   }
 }

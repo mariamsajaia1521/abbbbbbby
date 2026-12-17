@@ -10,7 +10,7 @@ import {
   ShieldCheck,
   X,
 } from "./components/icons";
-import { Button, Dialog } from "./components/UI";
+import { Button, Dialog, ErrorNotice } from "./components/UI";
 import {
   sosAlertKey,
   type BrowserNotificationState,
@@ -29,11 +29,15 @@ function formatAlertDate(iso: string): string {
 export function LiveSosBanner({
   alert,
   isOwnPet,
+  showEnableNotif = false,
+  onEnableNotif,
   onOpenTag,
   onDismiss,
 }: {
   alert: SosAlert;
   isOwnPet: boolean;
+  showEnableNotif?: boolean;
+  onEnableNotif?: () => void;
   onOpenTag: (tagId: string) => void;
   onDismiss: () => void;
 }) {
@@ -74,6 +78,16 @@ export function LiveSosBanner({
         </div>
       </div>
       <div className="community-sos-actions">
+        {showEnableNotif && onEnableNotif && (
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={onEnableNotif}
+          >
+            <Bell size={15} />
+            შეტყობინებების ჩართვა
+          </Button>
+        )}
         {telHref && !isOwnPet && (
           <a href={telHref} className="btn btn-primary community-sos-call">
             <Phone size={15} />
@@ -107,6 +121,7 @@ export function NotificationsDialog({
   seenKeys,
   notifPermission,
   notifBusy,
+  sosError = "",
   onRequestNotif,
   onOpenTag,
   onClose,
@@ -116,6 +131,7 @@ export function NotificationsDialog({
   seenKeys: Set<string>;
   notifPermission: BrowserNotificationState;
   notifBusy: boolean;
+  sosError?: string;
   onRequestNotif: () => Promise<void>;
   onOpenTag: (tagId: string) => void;
   onClose: () => void;
@@ -123,6 +139,7 @@ export function NotificationsDialog({
   return (
     <Dialog title="შეტყობინებები და SOS სიგნალები" wide onClose={onClose}>
       <div className="notifications-stack">
+        {sosError && <ErrorNotice message={sosError} />}
         <div className="notif-permission-box">
           <div className="notif-permission-copy">
             <Bell size={18} />
