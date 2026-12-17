@@ -1,0 +1,26 @@
+{
+  "name": "PetLog — შენი მეგობრის პირადი სივრცე",
+  "short_name": "PetLog",
+  "description": "ჯანმრთელობა, მოგონებები და ყოველდღიური თავგადასავლები",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait-primary",
+  "background_color": "#1E1E1E",
+  "theme_color": "#1E1E1E",
+  "icons": [
+    {
+      "src": "./app-logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./petlog-mark.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

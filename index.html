@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="ka">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#1E1E1E" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta
+      name="apple-mobile-web-app-status-bar-style"
+      content="black-translucent"
+    />
+    <meta name="apple-mobile-web-app-title" content="PetLog" />
+    <meta
+      name="description"
+      content="PetLog — შენი მეგობრის ჯანმრთელობა, ბედნიერი მოგონებები და ყოველდღიური თავგადასავლები ერთ პირად სივრცეში."
+    />
+    <meta property="og:title" content="PetLog — მეტი ბედნიერი დღე, ერთად." />
+    <meta
+      property="og:description"
+      content="PetLog — შენი მეგობრის ჯანმრთელობა, ბედნიერი მოგონებები და ყოველდღიური თავგადასავლები ერთ პირად სივრცეში."
+    />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <link rel="icon" type="image/svg+xml" href="%BASE_URL%petlog-mark.svg" />
+    <link rel="apple-touch-icon" href="%BASE_URL%app-logo.png" />
+    <link rel="manifest" href="%BASE_URL%manifest.webmanifest" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Noto+Sans+Georgian:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Poppins:wght@500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <title>PetLog — მეტი ბედნიერი დღე, ერთად.</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        min-height: 100%;
+        background: #1e1e1e;
+        color: #ffffff;
+      }
+      .petlog-startup {
+        min-height: 100vh;
+        min-height: 100dvh;
+        width: 100%;
+        display: grid;
+        place-items: center;
+        padding: max(24px, env(safe-area-inset-top))
+          max(24px, env(safe-area-inset-right))
+          max(24px, env(safe-area-inset-bottom))
+          max(24px, env(safe-area-inset-left));
+        box-sizing: border-box;
+        background: #1e1e1e;
+        color: #d4d4d4;
+        font:
+          14px/1.9 "Noto Sans Georgian",
+          sans-serif;
+        text-align: center;
+      }
+      .petlog-startup > div {
+        max-width: 420px;
+      }
+      .petlog-startup h1 {
+        margin: 0;
+        color: #ffffff;
+        font-family: "Poppins", "Plus Jakarta Sans", sans-serif;
+        font-size: 34px;
+        letter-spacing: -1.5px;
+      }
+      .petlog-startup h1 span {
+        color: #fd6f00;
+      }
+      .petlog-startup p {
+        margin: 18px 0;
+      }
+      .petlog-startup button {
+        padding: 12px 22px;
+        border: 0;
+        border-radius: 6px;
+        background: #fd6f00;
+        color: #ffffff;
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <main class="petlog-startup">
+        <div>
+          <h1>petlog<span>.</span></h1>
+          <p id="startup-status" role="status">შენი პირადი სივრცე იტვირთება…</p>
+          <button id="startup-retry" type="button" hidden>თავიდან ცდა</button
+          ><noscript>PetLog-ის გასახსნელად საჭიროა JavaScript.</noscript>
+        </div>
+      </main>
+    </div>
+    <script>
+      (function () {
+        var retryBtn = document.getElementById("startup-retry");
+        function showStartupFail(msg) {
+          var status = document.getElementById("startup-status");
+          if (!status) return;
+          status.textContent = msg;
+          status.setAttribute("role", "alert");
+          if (retryBtn) retryBtn.hidden = false;
+        }
+        if (retryBtn) {
+          retryBtn.addEventListener("click", function () {
+            if ("caches" in window) {
+              caches
+                .keys()
+                .then(function (names) {
+                  return Promise.all(
+                    names.map(function (n) {
+                      return caches.delete(n);
+                    }),
+                  );
+                })
+                .catch(function () {})
+                .finally(function () {
+                  location.reload();
+                });
+            } else {
+              location.reload();
+            }
+          });
+        }
+        if ("serviceWorker" in navigator) {
+          navigator.serviceWorker
+            .getRegistrations()
+            .then(function (regs) {
+              return Promise.all(
+                regs.map(function (reg) {
+                  var url =
+                    (reg.active && reg.active.scriptURL) ||
+                    (reg.waiting && reg.waiting.scriptURL) ||
+                    (reg.installing && reg.installing.scriptURL) ||
+                    "";
+                  if (url.indexOf("sw.js") !== -1) {
+                    return reg.unregister();
+                  }
+                }),
+              );
+            })
+            .catch(function () {});
+        }
+        window.addEventListener(
+          "error",
+          function (ev) {
+            if (ev && ev.target && ev.target.tagName === "SCRIPT") {
+              showStartupFail(
+                "აპის ფაილები ვერ ჩაიტვირთა. გადაამოწმე ინტერნეტი და სცადე თავიდან.",
+              );
+            }
+          },
+          true,
+        );
+        setTimeout(function () {
+          showStartupFail(
+            "აპი ვერ ჩაიტვირთა. გადაამოწმე ინტერნეტი და განაახლე გვერდი.",
+          );
+        }, 30000);
+      })();
+    </script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,5 @@
+{
+  "name": "PetLog",
+  "description": "PetLog — შენი მეგობრის ჯანმრთელობა, ბედნიერი მოგონებები და ყოველდღიური თავგადასავლები ერთ პირად სივრცეში.",
+  "requestFramePermissions": ["geolocation"]
+}
