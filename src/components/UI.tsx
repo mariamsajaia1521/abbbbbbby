@@ -351,49 +351,67 @@ export function Dialog({
   busy?: boolean;
   wide?: boolean;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
+  const ref = useRef<HTMLDivElement>(null);
   const id = useId();
+  const onCloseRef = useRef(onClose);
+  const busyRef = useRef(busy);
+  onCloseRef.current = onClose;
+  busyRef.current = busy;
+
   useEffect(() => {
     const element = ref.current;
     const previous = document.activeElement as HTMLElement | null;
     const overflow = document.body.style.overflow;
-    element?.showModal();
     document.body.style.overflow = "hidden";
+    element?.focus({ preventScroll: true });
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !busyRef.current) {
+        event.preventDefault();
+        onCloseRef.current();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
     return () => {
-      element?.close();
+      window.removeEventListener("keydown", onKeyDown);
       document.body.style.overflow = overflow;
       previous?.focus();
     };
   }, []);
+
   return createPortal(
-    <dialog
-      ref={ref}
-      className={`dialog-shell ${wide ? "dialog-wide" : ""}`}
-      aria-labelledby={id}
-      onCancel={(event) => {
-        event.preventDefault();
-        if (!busy) onClose();
-      }}
+    <div
+      className="dialog-backdrop"
+      role="presentation"
       onClick={(event) => {
         if (event.target === event.currentTarget && !busy) onClose();
       }}
     >
-      <div className="modal">
-        <div className="modal-head">
-          <h2 id={id}>{title}</h2>
-          <button
-            type="button"
-            className="icon-button"
-            onClick={onClose}
-            disabled={busy}
-            aria-label="დახურვა"
-          >
-            <X size={20} />
-          </button>
+      <div
+        ref={ref}
+        className={`dialog-shell ${wide ? "dialog-wide" : ""}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={id}
+        tabIndex={-1}
+      >
+        <div className="modal">
+          <div className="modal-head">
+            <h2 id={id}>{title}</h2>
+            <button
+              type="button"
+              className="icon-button"
+              onClick={onClose}
+              disabled={busy}
+              aria-label="დახურვა"
+            >
+              <X size={20} />
+            </button>
+          </div>
+          {children}
         </div>
-        {children}
       </div>
-    </dialog>,
+    </div>,
     document.body,
   );
 }

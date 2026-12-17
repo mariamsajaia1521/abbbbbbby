@@ -3,16 +3,27 @@ import {
   deleteRecord,
   removePhoto,
   saveMemory,
+  saveTreatment,
   saveVaccination,
   saveVet,
 } from "./api";
-import { ageLabel, countdown, daysUntil, formatDate, today } from "./dates";
+import { downloadTreatmentIcs, downloadVaccinationIcs } from "./calendar";
+import {
+  addDays,
+  ageLabel,
+  countdown,
+  daysUntil,
+  formatDate,
+  today,
+} from "./dates";
 import { phoneHref } from "./domain";
 import { errorMessage } from "./firebase";
 import {
+  AlertTriangle,
   ArrowRight,
   ArrowUpRight,
   CalendarDays,
+  CalendarPlus,
   Camera,
   Heart,
   HeartPulse,
@@ -20,7 +31,9 @@ import {
   PawPrint,
   Pencil,
   Phone,
+  Pill,
   Plus,
+  QrCode,
   ShieldCheck,
   Syringe,
   Trash2,
@@ -40,12 +53,15 @@ import type {
   Page,
   Pet,
   PetData,
+  Treatment,
+  TreatmentKind,
   Vaccination,
   VetContact,
 } from "./types";
 
 export type Editor =
   | { kind: "vaccination"; item?: Vaccination }
+  | { kind: "treatment"; item?: Treatment }
   | { kind: "vet"; item?: VetContact }
   | { kind: "memory"; item?: Memory };
 
@@ -188,6 +204,66 @@ const VACCINE_PRESETS: VaccinePreset[] = [
   },
 ];
 
+type TreatmentPreset = {
+  id: string;
+  kind: TreatmentKind;
+  category: string;
+  name: string;
+  dosageHint: string;
+  frequencyDays: number;
+};
+
+const TREATMENT_PRESETS: TreatmentPreset[] = [
+  {
+    id: "bravecto_90",
+    kind: "parasite",
+    category: "რწყილი და ტკიპა",
+    name: "Bravecto (რწყილი და ტკიპა · 3-თვიანი)",
+    dosageHint: "1 საღეჭი ტაბლეტი წონის მიხედვით",
+    frequencyDays: 84,
+  },
+  {
+    id: "simparica_30",
+    kind: "parasite",
+    category: "რწყილი და ტკიპა",
+    name: "Simparica / NexGard (რწყილი და ტკიპა)",
+    dosageHint: "1 ტაბლეტი თვეში ერთხელ",
+    frequencyDays: 30,
+  },
+  {
+    id: "deworming_90",
+    kind: "parasite",
+    category: "ჭიების დამუშავება",
+    name: "Milbemax / Drontal / Caniverm",
+    dosageHint: "1 ტაბლეტი 10 კგ-ზე (წონის მიხედვით)",
+    frequencyDays: 90,
+  },
+  {
+    id: "heartworm_30",
+    kind: "parasite",
+    category: "გულის ჭია და პარაზიტები",
+    name: "Advocate / Stronghold / NexGard Spectra",
+    dosageHint: "1 პიპეტი ან 1 ტაბლეტი",
+    frequencyDays: 30,
+  },
+  {
+    id: "daily_med",
+    kind: "medication",
+    category: "მკურნალობის კურსი",
+    name: "დანიშნული წამალი / კურსი",
+    dosageHint: "მაგ: 1/2 ტაბლეტი დღეში 2-ჯერ",
+    frequencyDays: 1,
+  },
+  {
+    id: "vitamin_30",
+    kind: "medication",
+    category: "ვიტამინი / დანამატი",
+    name: "ომეგა-3 / სახსრების ან ბეწვის დანამატი",
+    dosageHint: "მაგ: 1 კაფსულა საკვებთან ერთად",
+    frequencyDays: 30,
+  },
+];
+
 function addMonths(dateStr: string, months: number): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
   if (!match) return "";
@@ -220,6 +296,9 @@ export function Overview({
   const due = [...data.vaccinations]
     .filter((item) => item.due_on)
     .sort((a, b) => a.due_on!.localeCompare(b.due_on!))[0];
+  const dueTreatment = [...data.treatments]
+    .filter((item) => item.next_due_on)
+    .sort((a, b) => a.next_due_on!.localeCompare(b.next_due_on!))[0];
   const completed = data.walks.filter((walk) => walk.ended_at);
   const distance =
     completed.reduce((sum, walk) => sum + Number(walk.distance_m), 0) / 1000;
@@ -240,6 +319,24 @@ export function Overview({
           {formatDate(today(), true)}
         </span>
       </SectionHead>
+      {data.petTag?.lost_mode && (
+        <div className="overview-lost-strip" role="alert">
+          <div className="overview-lost-copy">
+            <AlertTriangle size={20} />
+            <div>
+              <strong>SOS · დაკარგვის რეჟიმი ჩართულია ({pet.name})</strong>
+              <p>
+                QR საყელოს დასკანერებისას მპოვნელი ხედავს საგანგებო გაფრთხილებასა
+                და შენს ტელეფონის ნომერს.
+              </p>
+            </div>
+          </div>
+          <Button variant="secondary" onClick={() => go("profile")}>
+            <QrCode size={16} />
+            QR საყელოს მართვა
+          </Button>
+        </div>
+      )}
       <div className="bento-grid">
         <section className="card pet-hero">
           <div className="pet-hero-copy">
@@ -251,14 +348,25 @@ export function Overview({
               {ageLabel(pet.birth_date)} ·{" "}
               {pet.gender === "female" ? "მდედრი" : "მამრი"}
             </p>
-            <button
-              type="button"
-              className="hero-link"
-              onClick={() => go("profile")}
-            >
-              მეგობრის პროფილი
-              <ArrowUpRight size={17} />
-            </button>
+            <div className="hero-actions-row">
+              <button
+                type="button"
+                className="hero-link"
+                onClick={() => go("profile")}
+              >
+                მეგობრის პროფილი
+                <ArrowUpRight size={17} />
+              </button>
+              <button
+                type="button"
+                className="hero-qr-link"
+                onClick={() => go("profile")}
+                aria-label={`${pet.name} — დამცავი QR საყელო`}
+              >
+                <QrCode size={16} />
+                {data.petTag?.active ? "QR საყელო აქტიურია" : "QR საყელოს დაყენება"}
+              </button>
+            </div>
           </div>
           <div className="hero-pet-photo">
             <Photo path={pet.photo_path} alt={pet.name} />
@@ -287,7 +395,7 @@ export function Overview({
           <div className="card-heading">
             <div>
               <span className="eyebrow">ჯანმრთელობა უპირველესად</span>
-              <h2>ვაქცინაციის კალენდარი</h2>
+              <h2>აცრები და პროფილაქტიკა</h2>
             </div>
             <button
               type="button"
@@ -303,13 +411,18 @@ export function Overview({
               <span className="vaccine-big-icon">
                 <Syringe size={28} />
               </span>
-              <div>
+              <div className="next-vaccine-copy">
                 <VaccinationBadge due={due.due_on} />
                 <h3>{due.name}</h3>
                 <p>შემდეგი აცრა · {formatDate(due.due_on!, true)}</p>
-                <span className="field-hint">
-                  თარიღი გადაამოწმე ვეტერინართან.
-                </span>
+                <button
+                  type="button"
+                  className="calendar-chip-btn"
+                  onClick={() => downloadVaccinationIcs(pet, due)}
+                >
+                  <CalendarPlus size={14} />
+                  iPhone კალენდარში ჩამატება
+                </button>
               </div>
             </div>
           ) : (
@@ -321,6 +434,48 @@ export function Overview({
               onAction={() => edit({ kind: "vaccination" })}
             />
           )}
+          <div className="care-treatment-strip">
+            {dueTreatment ? (
+              <>
+                <div className="care-treatment-info">
+                  <Pill size={16} />
+                  <span>
+                    <strong>{dueTreatment.name}</strong>
+                    <small>
+                      {formatDate(dueTreatment.next_due_on!, true)} ·{" "}
+                      {countdown(dueTreatment.next_due_on!).label}
+                    </small>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="calendar-chip-btn"
+                  onClick={() => downloadTreatmentIcs(pet, dueTreatment)}
+                >
+                  <CalendarPlus size={14} />
+                  კალენდარში
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="care-treatment-info">
+                  <Pill size={16} />
+                  <span>
+                    <strong>პარაზიტები და წამლები</strong>
+                    <small>დაამატე რწყილის, ტკიპის ან ჭიების გრაფიკი</small>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="calendar-chip-btn"
+                  onClick={() => edit({ kind: "treatment" })}
+                >
+                  <Plus size={14} />
+                  დამატება
+                </button>
+              </>
+            )}
+          </div>
           <button
             type="button"
             className="card-footer-link"
@@ -328,7 +483,7 @@ export function Overview({
           >
             ჯანმრთელობის სივრცე
             <span>
-              {data.vaccinations.length} ჩანაწერი
+              {data.vaccinations.length + data.treatments.length} ჩანაწერი
               <ArrowUpRight size={17} />
             </span>
           </button>
@@ -474,34 +629,64 @@ export function Overview({
 }
 
 export function HealthPage({
+  pet,
   data,
   edit,
   remove,
 }: {
+  pet: Pet;
   data: PetData;
   edit: (editor: Editor) => void;
   remove: (target: DeleteTarget) => void;
 }) {
-  const [tab, setTab] = useState<"vaccinations" | "vets">("vaccinations");
+  const [tab, setTab] = useState<"vaccinations" | "treatments" | "vets">(
+    "vaccinations",
+  );
   const [filter, setFilter] = useState<"all" | "due">("all");
+  const [treatmentFilter, setTreatmentFilter] = useState<
+    "all" | "parasite" | "medication" | "due"
+  >("all");
   const vaccinations = data.vaccinations.filter(
     (item) => filter === "all" || (item.due_on && daysUntil(item.due_on) <= 30),
   );
+  const treatments = data.treatments.filter((item) => {
+    if (treatmentFilter === "parasite") return item.kind === "parasite";
+    if (treatmentFilter === "medication") return item.kind === "medication";
+    if (treatmentFilter === "due") {
+      return Boolean(item.next_due_on && daysUntil(item.next_due_on) <= 14);
+    }
+    return true;
+  });
+
+  const addButtonLabel =
+    tab === "vaccinations"
+      ? "აცრის დამატება"
+      : tab === "treatments"
+        ? "პროცედურის დამატება"
+        : "ვეტერინარის დამატება";
+
   return (
     <>
       <SectionHead
         eyebrow="ზრუნვა იწყება ყურადღებით"
         title="ჯანმრთელობის სივრცე"
-        description="აცრები და სანდო კონტაქტები — ყოველთვის შენთან."
+        description="აცრები, პარაზიტებისგან დაცვა, წამლები და სანდო კონტაქტები."
       >
         <Button
           variant="terracotta"
           onClick={() =>
-            edit({ kind: tab === "vaccinations" ? "vaccination" : "vet" })
+            edit({
+              kind:
+                tab === "vaccinations"
+                  ? "vaccination"
+                  : tab === "treatments"
+                    ? "treatment"
+                    : "vet",
+            })
           }
         >
           <Plus size={18} />
-          {tab === "vaccinations" ? "აცრის დამატება" : "ვეტერინარის დამატება"}
+          {addButtonLabel}
         </Button>
       </SectionHead>
       <div className="page-tabs" aria-label="ჯანმრთელობის კატეგორია">
@@ -513,6 +698,15 @@ export function HealthPage({
         >
           <Syringe size={17} />
           ვაქცინაციები<span>{data.vaccinations.length}</span>
+        </button>
+        <button
+          type="button"
+          className={tab === "treatments" ? "active" : ""}
+          aria-pressed={tab === "treatments"}
+          onClick={() => setTab("treatments")}
+        >
+          <Pill size={17} />
+          პარაზიტები და წამლები<span>{data.treatments.length}</span>
         </button>
         <button
           type="button"
@@ -552,7 +746,9 @@ export function HealthPage({
                     <VaccinationBadge due={item.due_on} />
                   </div>
                   {item.vaccine_category && (
-                    <span className="vax-category-tag">{item.vaccine_category}</span>
+                    <span className="vax-category-tag">
+                      {item.vaccine_category}
+                    </span>
                   )}
                   <h2>{item.name}</h2>
                   <p className="muted">
@@ -592,13 +788,26 @@ export function HealthPage({
                   </dl>
                   {item.notes && <p className="record-note">{item.notes}</p>}
                   <div className="record-actions">
-                    <Button
-                      variant="ghost"
-                      onClick={() => edit({ kind: "vaccination", item })}
-                    >
-                      <Pencil size={15} />
-                      რედაქტირება
-                    </Button>
+                    <div className="record-actions-left">
+                      <Button
+                        variant="ghost"
+                        onClick={() => edit({ kind: "vaccination", item })}
+                      >
+                        <Pencil size={15} />
+                        რედაქტირება
+                      </Button>
+                      {item.due_on && (
+                        <button
+                          type="button"
+                          className="calendar-chip-btn"
+                          onClick={() => downloadVaccinationIcs(pet, item)}
+                          title="iPhone / Apple კალენდარში ჩამატება"
+                        >
+                          <CalendarPlus size={14} />
+                          კალენდარში
+                        </button>
+                      )}
+                    </div>
                     <button
                       type="button"
                       className="icon-button danger-text"
@@ -632,6 +841,125 @@ export function HealthPage({
                 }
                 action="აცრის დამატება"
                 onAction={() => edit({ kind: "vaccination" })}
+              />
+            </section>
+          )}
+        </>
+      ) : tab === "treatments" ? (
+        <>
+          <div className="list-toolbar">
+            <p>
+              რწყილების, ტკიპების, ჭიებისა და დანიშნული წამლების კალენდარი.
+            </p>
+            <label className="filter-select">
+              <select
+                aria-label="პროცედურების ფილტრი"
+                value={treatmentFilter}
+                onChange={(event) =>
+                  setTreatmentFilter(
+                    event.target.value as typeof treatmentFilter,
+                  )
+                }
+              >
+                <option value="all">ყველა პროცედურა</option>
+                <option value="due">მომავალი 14 დღე / გადაცილებული</option>
+                <option value="parasite">მხოლოდ პარაზიტები</option>
+                <option value="medication">მხოლოდ წამლები / ვიტამინები</option>
+              </select>
+            </label>
+          </div>
+          {treatments.length ? (
+            <div className="health-grid">
+              {treatments.map((item) => (
+                <article className="card vaccination-card" key={item.id}>
+                  <div className="card-heading">
+                    <span className="card-icon warm">
+                      <Pill size={22} />
+                    </span>
+                    <VaccinationBadge due={item.next_due_on} />
+                  </div>
+                  <span className="vax-category-tag">
+                    {item.kind === "parasite"
+                      ? `პარაზიტებისგან დაცვა${item.category ? ` · ${item.category}` : ""}`
+                      : `მედიკამენტი${item.category ? ` · ${item.category}` : ""}`}
+                  </span>
+                  <h2>{item.name}</h2>
+                  {item.dosage && <p className="muted">დოზა: {item.dosage}</p>}
+                  <dl className="detail-list">
+                    <div>
+                      <dt>მიცემის თარიღი</dt>
+                      <dd>{formatDate(item.administered_on, true)}</dd>
+                    </div>
+                    <div>
+                      <dt>შემდეგი მიღება</dt>
+                      <dd>
+                        {item.next_due_on
+                          ? formatDate(item.next_due_on, true)
+                          : "ერთჯერადი / არ არის მითითებული"}
+                      </dd>
+                    </div>
+                    {item.frequency_days !== null && item.frequency_days > 0 && (
+                      <div>
+                        <dt>ინტერვალი</dt>
+                        <dd>ყოველ {item.frequency_days} დღეში</dd>
+                      </div>
+                    )}
+                  </dl>
+                  {item.notes && <p className="record-note">{item.notes}</p>}
+                  <div className="record-actions">
+                    <div className="record-actions-left">
+                      <Button
+                        variant="ghost"
+                        onClick={() => edit({ kind: "treatment", item })}
+                      >
+                        <Pencil size={15} />
+                        რედაქტირება
+                      </Button>
+                      {item.next_due_on && (
+                        <button
+                          type="button"
+                          className="calendar-chip-btn"
+                          onClick={() => downloadTreatmentIcs(pet, item)}
+                          title="iPhone / Apple კალენდარში ჩამატება"
+                        >
+                          <CalendarPlus size={14} />
+                          კალენდარში
+                        </button>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="icon-button danger-text"
+                      aria-label={`${item.name} — წაშლა`}
+                      onClick={() =>
+                        remove({
+                          table: "treatments",
+                          id: item.id,
+                          title: item.name,
+                        })
+                      }
+                    >
+                      <Trash2 size={17} />
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          ) : (
+            <section className="card">
+              <EmptyState
+                title={
+                  treatmentFilter === "due"
+                    ? "უახლოეს 14 დღეში დაგეგმილი მიღება არ არის"
+                    : "პარაზიტებისა და წამლების კალენდარი ცარიელია"
+                }
+                description={
+                  treatmentFilter === "due"
+                    ? "ყველა ჩანაწერის სანახავად შეცვალე ფილტრი."
+                    : "დაამატე Bravecto, Simparica, ჭიების წამალი ან კურსი და ჩაამატე შეხსენება კალენდარში."
+                }
+                action="პროცედურის დამატება"
+                onAction={() => edit({ kind: "treatment" })}
               />
             </section>
           )}
@@ -811,6 +1139,7 @@ export function RecordEditor({
 }) {
   const item = editor.item;
   const initialVax = editor.kind === "vaccination" ? editor.item : undefined;
+  const initialTreat = editor.kind === "treatment" ? editor.item : undefined;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [file, setFile] = useState<File | null>(null);
@@ -833,6 +1162,30 @@ export function RecordEditor({
     initialVax?.administered_on || today(),
   );
   const [vaxDueDate, setVaxDueDate] = useState(initialVax?.due_on || "");
+
+  // Treatment states
+  const [treatPresetId, setTreatPresetId] = useState<string>("");
+  const [treatKind, setTreatKind] = useState<TreatmentKind>(
+    initialTreat?.kind || "parasite",
+  );
+  const [treatCategory, setTreatCategory] = useState(
+    initialTreat?.category || "რწყილი და ტკიპა",
+  );
+  const [treatName, setTreatName] = useState(initialTreat?.name || "");
+  const [treatDosage, setTreatDosage] = useState(initialTreat?.dosage || "");
+  const [treatFreq, setTreatFreq] = useState(
+    initialTreat?.frequency_days !== null &&
+      initialTreat?.frequency_days !== undefined
+      ? String(initialTreat.frequency_days)
+      : "30",
+  );
+  const [treatAdminDate, setTreatAdminDate] = useState(
+    initialTreat?.administered_on || today(),
+  );
+  const [treatNextDate, setTreatNextDate] = useState(
+    initialTreat?.next_due_on || "",
+  );
+  const [treatNotes, setTreatNotes] = useState(initialTreat?.notes || "");
 
   const primarySpeciesPresets = VACCINE_PRESETS.filter(
     (preset) => preset.species === pet.species,
@@ -862,25 +1215,73 @@ export function RecordEditor({
     }
   }
 
+  function applyTreatmentPreset(nextId: string) {
+    setTreatPresetId(nextId);
+    const match = TREATMENT_PRESETS.find((preset) => preset.id === nextId);
+    if (!match) return;
+    setTreatKind(match.kind);
+    setTreatCategory(match.category);
+    setTreatName(match.name);
+    setTreatFreq(String(match.frequencyDays));
+    if (treatAdminDate && match.frequencyDays > 0) {
+      setTreatNextDate(addDays(treatAdminDate, match.frequencyDays));
+    }
+  }
+
   const activePreset = VACCINE_PRESETS.find((preset) => preset.id === presetId);
-  const title = `${item ? "რედაქტირება" : "დამატება"} — ${editor.kind === "vaccination" ? "ვაქცინაცია" : editor.kind === "vet" ? "ვეტერინარი" : "მოგონება"}`;
+  const activeTreatPreset = TREATMENT_PRESETS.find(
+    (preset) => preset.id === treatPresetId,
+  );
+  const title = `${item ? "რედაქტირება" : "დამატება"} — ${
+    editor.kind === "vaccination"
+      ? "ვაქცინაცია"
+      : editor.kind === "treatment"
+        ? "პარაზიტები და წამლები"
+        : editor.kind === "vet"
+          ? "ვეტერინარი"
+          : "მოგონება"
+  }`;
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (lock.current) return;
     const values = new FormData(event.currentTarget);
     const value = (name: string) => String(values.get(name) || "").trim();
-    if (
-      editor.kind === "vaccination" &&
-      vaxDueDate &&
-      vaxDueDate < vaxAdminDate
-    ) {
-      setError("შემდეგი აცრის თარიღი ჩატარების თარიღზე ადრე ვერ იქნება.");
+    if (editor.kind === "vaccination") {
+      if (!vaxName.trim()) {
+        setError("მიუთითე ვაქცინის დასახელება.");
+        return;
+      }
+      if (vaxDueDate && vaxDueDate < vaxAdminDate) {
+        setError("შემდეგი აცრის თარიღი ჩატარების თარიღზე ადრე ვერ იქნება.");
+        return;
+      }
+    }
+    if (editor.kind === "treatment") {
+      if (!treatName.trim()) {
+        setError("მიუთითე პრეპარატის ან პროცედურის სახელი.");
+        return;
+      }
+      if (treatNextDate && treatNextDate < treatAdminDate) {
+        setError("შემდეგი მიღების თარიღი წინა თარიღზე ადრე ვერ იქნება.");
+        return;
+      }
+    }
+    if (editor.kind === "vet") {
+      if (!value("name")) {
+        setError("მიუთითე ვეტერინარის სახელი.");
+        return;
+      }
+      if (!phoneHref(value("phone"))) {
+        setError("მიუთითე სწორი ტელეფონის ნომერი, 7–15 ციფრი.");
+        return;
+      }
+    }
+    if (editor.kind === "memory" && !value("caption")) {
+      setError("მიუთითე ფოტოს მოკლე აღწერა.");
       return;
     }
-    if (editor.kind === "vet" && !phoneHref(value("phone"))) {
-      setError("მიუთითე სწორი ტელეფონის ნომერი, 7–15 ციფრი.");
-      return;
-    }
+
     lock.current = true;
     setBusy(true);
     setError("");
@@ -901,7 +1302,26 @@ export function RecordEditor({
           },
           editor.item?.id,
         );
-      else if (editor.kind === "vet")
+      else if (editor.kind === "treatment") {
+        const parsedFreq = treatFreq.trim() ? Number(treatFreq.trim()) : null;
+        await saveTreatment(
+          {
+            pet_id: pet.id,
+            kind: treatKind,
+            category: treatCategory.trim(),
+            name: treatName.trim(),
+            dosage: treatDosage.trim(),
+            frequency_days:
+              parsedFreq !== null && Number.isFinite(parsedFreq)
+                ? parsedFreq
+                : null,
+            administered_on: treatAdminDate,
+            next_due_on: treatNextDate || null,
+            notes: treatNotes.trim(),
+          },
+          editor.item?.id,
+        );
+      } else if (editor.kind === "vet")
         await saveVet(
           {
             pet_id: pet.id,
@@ -1105,6 +1525,126 @@ export function RecordEditor({
                 />
               </label>
             </>
+          ) : editor.kind === "treatment" ? (
+            <>
+              <label className="field">
+                სწრაფი შაბლონი
+                <select
+                  aria-label="პროცედურის შაბლონის არჩევა"
+                  value={treatPresetId}
+                  onChange={(event) => applyTreatmentPreset(event.target.value)}
+                >
+                  <option value="">— აირჩიე ან შეიყვანე ხელით —</option>
+                  {TREATMENT_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="form-columns">
+                <label className="field">
+                  ტიპი
+                  <select
+                    value={treatKind}
+                    onChange={(event) =>
+                      setTreatKind(event.target.value as TreatmentKind)
+                    }
+                  >
+                    <option value="parasite">პარაზიტებისგან დაცვა</option>
+                    <option value="medication">წამალი / ვიტამინი</option>
+                  </select>
+                </label>
+                <label className="field">
+                  კატეგორია
+                  <input
+                    value={treatCategory}
+                    onChange={(event) => setTreatCategory(event.target.value)}
+                    placeholder="მაგ: რწყილი და ტკიპა, ჭიები"
+                    maxLength={60}
+                  />
+                </label>
+              </div>
+              <label className="field">
+                პრეპარატის დასახელება
+                <input
+                  value={treatName}
+                  onChange={(event) => setTreatName(event.target.value)}
+                  placeholder="მაგ: Simparica Trio ან Drontal Plus"
+                  required
+                  maxLength={160}
+                  pattern=".*\S.*"
+                />
+              </label>
+              <div className="form-columns">
+                <label className="field">
+                  დოზირება
+                  <input
+                    value={treatDosage}
+                    onChange={(event) => setTreatDosage(event.target.value)}
+                    placeholder={
+                      activeTreatPreset?.dosageHint || "მაგ: 1 ტაბლეტი"
+                    }
+                    maxLength={120}
+                  />
+                </label>
+                <label className="field">
+                  ინტერვალი (დღე)
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={treatFreq}
+                    onChange={(event) => {
+                      const clean = event.target.value.replace(/\D/g, "");
+                      setTreatFreq(clean);
+                      const days = Number(clean);
+                      if (treatAdminDate && Number.isFinite(days) && days > 0) {
+                        setTreatNextDate(addDays(treatAdminDate, days));
+                      }
+                    }}
+                    placeholder="მაგ: 30 ან 90 (0 = ერთჯერადი)"
+                    maxLength={4}
+                  />
+                </label>
+              </div>
+              <div className="form-columns">
+                <label className="field">
+                  მიცემის თარიღი
+                  <input
+                    type="date"
+                    required
+                    max={today()}
+                    value={treatAdminDate}
+                    onChange={(event) => {
+                      const nextAdmin = event.target.value;
+                      setTreatAdminDate(nextAdmin);
+                      const days = Number(treatFreq);
+                      if (nextAdmin && Number.isFinite(days) && days > 0) {
+                        setTreatNextDate(addDays(nextAdmin, days));
+                      }
+                    }}
+                  />
+                </label>
+                <label className="field">
+                  შემდეგი მიღება
+                  <input
+                    type="date"
+                    value={treatNextDate}
+                    onChange={(event) => setTreatNextDate(event.target.value)}
+                  />
+                </label>
+              </div>
+              <label className="field">
+                შენიშვნა
+                <textarea
+                  value={treatNotes}
+                  onChange={(event) => setTreatNotes(event.target.value)}
+                  placeholder="მაგ: მისცეს საუზმესთან ერთად"
+                  maxLength={2000}
+                  rows={3}
+                />
+              </label>
+            </>
           ) : editor.kind === "vet" ? (
             <>
               <label className="field">
@@ -1170,11 +1710,11 @@ export function RecordEditor({
                 <strong>
                   {preview || editor.item ? "ფოტოს შეცვლა" : "აირჩიე შენი ფოტო"}
                 </strong>
-                <small>JPG, PNG ან WebP · მაქსიმუმ 8 მბ</small>
+                <small>JPG, PNG, WebP ან iPhone ფოტო</small>
                 <Upload size={18} />
                 <input
                   type="file"
-                  accept="image/jpeg,image/png,image/webp"
+                  accept="image/*"
                   aria-label="მოგონების ფოტოს არჩევა"
                   required={!editor.item && !file}
                   onChange={(event) => setFile(event.target.files?.[0] || null)}
@@ -1195,7 +1735,7 @@ export function RecordEditor({
                 <input
                   type="date"
                   name="taken_on"
-                  defaultValue={editor.item?.taken_on || ""}
+                  defaultValue={editor.item?.taken_on || today()}
                   required
                   max={today()}
                 />
@@ -1223,7 +1763,7 @@ export function RecordEditor({
   );
 }
 export type DeleteTarget = {
-  table: "vaccinations" | "vet_contacts" | "memories";
+  table: "vaccinations" | "treatments" | "vet_contacts" | "memories";
   id: string;
   title: string;
   photo?: string;

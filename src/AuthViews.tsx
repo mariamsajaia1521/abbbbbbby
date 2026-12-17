@@ -15,6 +15,7 @@ import {
   Heart,
   ShieldCheck,
 } from "./components/icons";
+import { clearLockPromptCompleted } from "./appLock";
 import { Brand, Button, ErrorNotice, Paw } from "./components/UI";
 import { auth, errorMessage, isConfigured } from "./firebase";
 
@@ -177,6 +178,7 @@ export function Auth({ initialError = "" }: { initialError?: string }) {
           cleanEmail,
           password,
         );
+        clearLockPromptCompleted(cred.user.uid);
         await updateProfile(cred.user, {
           displayName: name.trim(),
         }).catch(() => undefined);

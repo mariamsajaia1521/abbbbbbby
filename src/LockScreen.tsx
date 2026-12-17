@@ -1,7 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { verifyBiometric, verifyUserPin, type AppLockConfig } from "./appLock";
-import { FaceId, Lock, LogOut } from "./components/icons";
-import { Brand, Button, ErrorNotice, Photo } from "./components/UI";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  enableBiometric,
+  isBiometricSupported,
+  isValidPin,
+  markLockPromptCompleted,
+  setUserPin,
+  verifyBiometric,
+  verifyUserPin,
+  type AppLockConfig,
+} from "./appLock";
+import { FaceId, KeyRound, Lock, LogOut } from "./components/icons";
+import { Brand, Button, Dialog, ErrorNotice, Photo } from "./components/UI";
+import { errorMessage } from "./firebase";
 import type { Pet } from "./types";
 
 const DIGITS = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
@@ -223,5 +233,198 @@ export function LockScreen({
         </Button>
       </div>
     </div>
+  );
+}
+
+export function AppLockSetupDialog({
+  uid,
+  userLabel,
+  existingConfig,
+  onConfigured,
+  onClose,
+}: {
+  uid: string;
+  userLabel: string;
+  existingConfig: AppLockConfig | null;
+  onConfigured: (config: AppLockConfig, biometricActive: boolean) => void;
+  onClose: () => void;
+}) {
+  const [pin, setPin] = useState("");
+  const [confirmPin, setConfirmPin] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [pinSaved, setPinSaved] = useState(Boolean(existingConfig));
+  const [bioSupported, setBioSupported] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void isBiometricSupported().then((supported) => {
+      if (active) setBioSupported(supported);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    setError("");
+
+    let activeConfig = existingConfig;
+    if (!pinSaved || pin.trim() || confirmPin.trim()) {
+      const cleanPin = pin.trim();
+      const cleanConfirm = confirmPin.trim();
+      if (!isValidPin(cleanPin)) {
+        setError("კოდი უნდა შედგებოდეს 4-დან 8 ციფრამდე (მხოლოდ ციფრები).");
+        return;
+      }
+      if (cleanPin !== cleanConfirm) {
+        setError("შეყვანილი კოდები არ ემთხვევა ერთმანეთს.");
+        return;
+      }
+      setBusy(true);
+      try {
+        activeConfig = await setUserPin(uid, cleanPin);
+        setPinSaved(true);
+        markLockPromptCompleted(uid);
+      } catch (cause) {
+        setError(errorMessage(cause));
+        setBusy(false);
+        return;
+      }
+    } else {
+      setBusy(true);
+    }
+
+    if (!activeConfig) {
+      setBusy(false);
+      return;
+    }
+
+    if (bioSupported === false) {
+      setBusy(false);
+      onConfigured(activeConfig, false);
+      onClose();
+      return;
+    }
+
+    try {
+      const bioConfig = await enableBiometric(uid, userLabel);
+      markLockPromptCompleted(uid);
+      onConfigured(bioConfig, true);
+      onClose();
+    } catch (cause) {
+      onConfigured(activeConfig, false);
+      setError(errorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function skipForNow() {
+    if (busy) return;
+    markLockPromptCompleted(uid);
+    onClose();
+  }
+
+  return (
+    <Dialog
+      title="Face ID და პირადი კოდი"
+      onClose={skipForNow}
+      busy={busy}
+    >
+      <div className="faceid-setup-hero">
+        <span className="faceid-setup-icon" aria-hidden="true">
+          <FaceId size={25} />
+        </span>
+        <div>
+          <strong>დაიცავი შენი მეგობრის სივრცე</strong>
+          <p>
+            დააყენე 4–8 ციფრიანი კოდი და ერთი დაჭერით ჩართე Face ID / Touch ID
+            აპლიკაციის დასაცავად.
+          </p>
+        </div>
+      </div>
+
+      <form className="form-stack" onSubmit={(event) => void handleSubmit(event)}>
+        <fieldset disabled={busy}>
+          <div className="form-columns">
+            <label className="field">
+              სასურველი კოდი (4–8 ციფრი)
+              <input
+                type="password"
+                inputMode="numeric"
+                autoComplete="new-password"
+                maxLength={8}
+                required={!pinSaved}
+                value={pin}
+                onChange={(event) =>
+                  setPin(event.target.value.replace(/\D/g, ""))
+                }
+                placeholder="მაგ: 2580"
+              />
+            </label>
+            <label className="field">
+              გაიმეორე კოდი
+              <input
+                type="password"
+                inputMode="numeric"
+                autoComplete="new-password"
+                maxLength={8}
+                required={!pinSaved}
+                value={confirmPin}
+                onChange={(event) =>
+                  setConfirmPin(event.target.value.replace(/\D/g, ""))
+                }
+                placeholder="გაიმეორე ციფრები"
+              />
+            </label>
+          </div>
+        </fieldset>
+
+        {bioSupported === false && (
+          <p className="field-hint">
+            ამ ფანჯარაში Face ID სენსორი მიუწვდომელია — შეგიძლია დააყენო პირადი
+            კოდი ახლავე, ხოლო Safari/Chrome-ში გახსნისას Face ID-ს ჩართავ
+            პროფილიდან.
+          </p>
+        )}
+
+        {pinSaved && !error && (
+          <p className="success-notice" role="status">
+            პირადი კოდი უკვე შენახულია.
+          </p>
+        )}
+
+        {error && <ErrorNotice message={error} />}
+
+        <div className="modal-actions">
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={busy}
+            onClick={skipForNow}
+          >
+            {pinSaved ? "კოდით გაგრძელება" : "მოგვიანებით"}
+          </Button>
+          <Button type="submit" variant="primary" busy={busy}>
+            {bioSupported === false ? (
+              <>
+                <KeyRound size={16} />
+                პირადი კოდის დაყენება
+              </>
+            ) : (
+              <>
+                <FaceId size={17} />
+                {pinSaved
+                  ? "Face ID-ის ჩართვა"
+                  : "კოდის დაყენება და Face ID"}
+              </>
+            )}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
   );
 }

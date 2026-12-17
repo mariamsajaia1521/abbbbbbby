@@ -12,7 +12,7 @@ import {
   where,
   type Timestamp,
 } from "firebase/firestore";
-import { ageMonths } from "./dates";
+import { ageLabel, ageMonths } from "./dates";
 import { routeDistance } from "./domain";
 import {
   OperationType,
@@ -27,8 +27,11 @@ import type {
   Pet,
   PetData,
   PetInput,
+  PetTag,
   Profile,
   RoutePoint,
+  Treatment,
+  TreatmentKind,
   Vaccination,
   VetContact,
   Voucher,
@@ -70,42 +73,87 @@ function toIso(value: unknown): string {
   return new Date().toISOString();
 }
 
-async function compressPhoto(file: File): Promise<string> {
-  if (
-    !["image/jpeg", "image/png", "image/webp"].includes(file.type) ||
-    file.size > 8 * 1024 * 1024 ||
-    file.size === 0
-  )
-    throw new Error("USER:აირჩიე JPG, PNG ან WebP ფოტო, მაქსიმუმ 8 მბ.");
-  let bitmap: ImageBitmap;
-  try {
-    bitmap = await createImageBitmap(file);
-  } catch {
-    throw new Error("USER:სურათი ვერ გაიხსნა. აირჩიე სხვა ფოტო.");
+async function loadImageFromFile(
+  file: File,
+): Promise<{
+  width: number;
+  height: number;
+  draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void;
+  dispose: () => void;
+}> {
+  if (typeof createImageBitmap === "function") {
+    try {
+      const bitmap = await createImageBitmap(file);
+      return {
+        width: bitmap.width,
+        height: bitmap.height,
+        draw: (ctx, w, h) => ctx.drawImage(bitmap, 0, 0, w, h),
+        dispose: () => bitmap.close(),
+      };
+    } catch {
+      // Fall back to HTMLImageElement for iOS/Safari image formats
+    }
   }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Image load failed"));
+      el.src = objectUrl;
+    });
+    return {
+      width: img.naturalWidth || img.width,
+      height: img.naturalHeight || img.height,
+      draw: (ctx, w, h) => ctx.drawImage(img, 0, 0, w, h),
+      dispose: () => URL.revokeObjectURL(objectUrl),
+    };
+  } catch (err) {
+    URL.revokeObjectURL(objectUrl);
+    throw err;
+  }
+}
+
+async function compressPhoto(file: File): Promise<string> {
+  const isImageMime =
+    !file.type ||
+    file.type.startsWith("image/") ||
+    /\.(jpe?g|png|webp|heic|heif)$/i.test(file.name);
+  if (!isImageMime || file.size > 20 * 1024 * 1024 || file.size === 0) {
+    throw new Error("USER:აირჩიე ფოტო (JPG, PNG, WebP ან iPhone ფოტო), მაქსიმუმ 20 მბ.");
+  }
+
+  let source: Awaited<ReturnType<typeof loadImageFromFile>>;
+  try {
+    source = await loadImageFromFile(file);
+  } catch {
+    throw new Error("USER:სურათი ვერ გაიხსნა. აირჩიე სხვა ფოტო (JPG ან PNG).");
+  }
+
   try {
     if (
-      bitmap.width <= 0 ||
-      bitmap.height <= 0 ||
-      bitmap.width * bitmap.height > 64_000_000
+      source.width <= 0 ||
+      source.height <= 0 ||
+      source.width * source.height > 64_000_000
     ) {
       throw new Error(
         "USER:ფოტოს ზომა მეტისმეტად დიდია. აირჩიე 64 მეგაპიქსელზე მცირე ფოტო.",
       );
     }
     const maxDim = 960;
-    let scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+    let scale = Math.min(1, maxDim / Math.max(source.width, source.height));
     const canvas = document.createElement("canvas");
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("USER:სურათის დამუშავება ვერ მოხერხდა.");
 
     for (const quality of [0.82, 0.7, 0.55, 0.42]) {
-      const w = Math.max(1, Math.round(bitmap.width * scale));
-      const h = Math.max(1, Math.round(bitmap.height * scale));
+      const w = Math.max(1, Math.round(source.width * scale));
+      const h = Math.max(1, Math.round(source.height * scale));
       canvas.width = w;
       canvas.height = h;
       ctx.clearRect(0, 0, w, h);
-      ctx.drawImage(bitmap, 0, 0, w, h);
+      source.draw(ctx, w, h);
       const webp = canvas.toDataURL("image/webp", quality);
       const out = webp.startsWith("data:image/webp")
         ? webp
@@ -115,7 +163,7 @@ async function compressPhoto(file: File): Promise<string> {
     }
     throw new Error("USER:ფოტოს ზომა მეტისმეტად დიდია. სცადე სხვა ფოტო.");
   } finally {
-    bitmap.close();
+    source.dispose();
   }
 }
 
@@ -333,40 +381,65 @@ export async function savePet(
 export async function deletePet(pet: Pet): Promise<void> {
   const owner = ownerId();
   try {
-    const [vaxSnap, vetSnap, memSnap, walkSnap] = await Promise.all([
-      getDocs(
-        query(
-          collection(db, "vaccinations"),
-          where("owner_id", "==", owner),
-          where("pet_id", "==", pet.id),
-          limit(200),
+    const [vaxSnap, treatSnap, vetSnap, memSnap, walkSnap, voucherSnap, tagSnap] =
+      await Promise.all([
+        getDocs(
+          query(
+            collection(db, "vaccinations"),
+            where("owner_id", "==", owner),
+            where("pet_id", "==", pet.id),
+            limit(200),
+          ),
         ),
-      ),
-      getDocs(
-        query(
-          collection(db, "vet_contacts"),
-          where("owner_id", "==", owner),
-          where("pet_id", "==", pet.id),
-          limit(200),
+        getDocs(
+          query(
+            collection(db, "treatments"),
+            where("owner_id", "==", owner),
+            where("pet_id", "==", pet.id),
+            limit(200),
+          ),
         ),
-      ),
-      getDocs(
-        query(
-          collection(db, "memories"),
-          where("owner_id", "==", owner),
-          where("pet_id", "==", pet.id),
-          limit(200),
+        getDocs(
+          query(
+            collection(db, "vet_contacts"),
+            where("owner_id", "==", owner),
+            where("pet_id", "==", pet.id),
+            limit(200),
+          ),
         ),
-      ),
-      getDocs(
-        query(
-          collection(db, "walk_sessions"),
-          where("owner_id", "==", owner),
-          where("pet_id", "==", pet.id),
-          limit(200),
+        getDocs(
+          query(
+            collection(db, "memories"),
+            where("owner_id", "==", owner),
+            where("pet_id", "==", pet.id),
+            limit(200),
+          ),
         ),
-      ),
-    ]);
+        getDocs(
+          query(
+            collection(db, "walk_sessions"),
+            where("owner_id", "==", owner),
+            where("pet_id", "==", pet.id),
+            limit(200),
+          ),
+        ),
+        getDocs(
+          query(
+            collection(db, "user_vouchers"),
+            where("owner_id", "==", owner),
+            where("pet_id", "==", pet.id),
+            limit(100),
+          ),
+        ),
+        getDocs(
+          query(
+            collection(db, "pet_tags"),
+            where("owner_id", "==", owner),
+            where("pet_id", "==", pet.id),
+            limit(10),
+          ),
+        ),
+      ]);
     const mediaPaths = [
       pet.photo_path,
       ...memSnap.docs.map((item) => String(item.data().photo_path || "")),
@@ -374,9 +447,19 @@ export async function deletePet(pet: Pet): Promise<void> {
 
     await Promise.all([
       ...vaxSnap.docs.map((item) => deleteDoc(item.ref)),
+      ...treatSnap.docs.map((item) => deleteDoc(item.ref)),
       ...vetSnap.docs.map((item) => deleteDoc(item.ref)),
       ...memSnap.docs.map((item) => deleteDoc(item.ref)),
       ...walkSnap.docs.map((item) => deleteDoc(item.ref)),
+      ...tagSnap.docs.map((item) => deleteDoc(item.ref)),
+      ...voucherSnap.docs
+        .filter((item) => item.data().status === "active")
+        .map((item) =>
+          updateDoc(item.ref, {
+            status: "cancelled",
+            updatedAt: serverTimestamp(),
+          }).catch(() => undefined),
+        ),
     ]);
     await deleteDoc(doc(db, "pets", pet.id));
     await Promise.all(
@@ -389,62 +472,110 @@ export async function deletePet(pet: Pet): Promise<void> {
   }
 }
 
+function mapPetTag(id: string, raw: Record<string, unknown>): PetTag {
+  return {
+    id,
+    owner_id: String(raw.owner_id || ""),
+    pet_id: String(raw.pet_id || ""),
+    pet_name: String(raw.pet_name || ""),
+    species: (raw.species === "cat" ? "cat" : "dog") as Pet["species"],
+    breed: String(raw.breed || ""),
+    age_text: String(raw.age_text || ""),
+    microchip: raw.microchip ? String(raw.microchip) : null,
+    owner_name: String(raw.owner_name || ""),
+    emergency_phone: String(raw.emergency_phone || ""),
+    alt_phone: raw.alt_phone ? String(raw.alt_phone) : null,
+    city: String(raw.city || ""),
+    medical_note: String(raw.medical_note || ""),
+    reward_note: String(raw.reward_note || ""),
+    photo_data_url: raw.photo_data_url ? String(raw.photo_data_url) : null,
+    active: Boolean(raw.active),
+    lost_mode: Boolean(raw.lost_mode),
+    created_at: toIso(raw.createdAt),
+    updated_at: toIso(raw.updatedAt),
+  };
+}
+
 export async function getPetData(petId: string): Promise<PetData> {
   const owner = ownerId();
   try {
-    const [vaxSnap, vetSnap, memSnap, walkSnap, voucherSnap, activeSnap] =
-      await withTransientRetry(() =>
-        Promise.all([
-          getDocs(
-            query(
-              collection(db, "vaccinations"),
-              where("owner_id", "==", owner),
-              where("pet_id", "==", petId),
-              limit(200),
-            ),
+    const [
+      vaxSnap,
+      treatSnap,
+      vetSnap,
+      memSnap,
+      walkSnap,
+      voucherSnap,
+      activeSnap,
+      tagSnap,
+    ] = await withTransientRetry(() =>
+      Promise.all([
+        getDocs(
+          query(
+            collection(db, "vaccinations"),
+            where("owner_id", "==", owner),
+            where("pet_id", "==", petId),
+            limit(200),
           ),
-          getDocs(
-            query(
-              collection(db, "vet_contacts"),
-              where("owner_id", "==", owner),
-              where("pet_id", "==", petId),
-              limit(200),
-            ),
+        ),
+        getDocs(
+          query(
+            collection(db, "treatments"),
+            where("owner_id", "==", owner),
+            where("pet_id", "==", petId),
+            limit(200),
           ),
-          getDocs(
-            query(
-              collection(db, "memories"),
-              where("owner_id", "==", owner),
-              where("pet_id", "==", petId),
-              limit(200),
-            ),
+        ),
+        getDocs(
+          query(
+            collection(db, "vet_contacts"),
+            where("owner_id", "==", owner),
+            where("pet_id", "==", petId),
+            limit(200),
           ),
-          getDocs(
-            query(
-              collection(db, "walk_sessions"),
-              where("owner_id", "==", owner),
-              where("pet_id", "==", petId),
-              limit(200),
-            ),
+        ),
+        getDocs(
+          query(
+            collection(db, "memories"),
+            where("owner_id", "==", owner),
+            where("pet_id", "==", petId),
+            limit(200),
           ),
-          getDocs(
-            query(
-              collection(db, "user_vouchers"),
-              where("owner_id", "==", owner),
-              where("pet_id", "==", petId),
-              limit(100),
-            ),
+        ),
+        getDocs(
+          query(
+            collection(db, "walk_sessions"),
+            where("owner_id", "==", owner),
+            where("pet_id", "==", petId),
+            limit(200),
           ),
-          getDocs(
-            query(
-              collection(db, "walk_sessions"),
-              where("owner_id", "==", owner),
-              where("ended_at", "==", null),
-              limit(1),
-            ),
+        ),
+        getDocs(
+          query(
+            collection(db, "user_vouchers"),
+            where("owner_id", "==", owner),
+            where("pet_id", "==", petId),
+            limit(100),
           ),
-        ]),
-      );
+        ),
+        getDocs(
+          query(
+            collection(db, "walk_sessions"),
+            where("owner_id", "==", owner),
+            where("ended_at", "==", null),
+            limit(1),
+          ),
+        ),
+        getDocs(
+          query(
+            collection(db, "pet_tags"),
+            where("owner_id", "==", owner),
+            where("pet_id", "==", petId),
+            limit(1),
+          ),
+        ),
+      ]),
+    );
 
     const vaccinations: Vaccination[] = vaxSnap.docs
       .map((item) => {
@@ -468,6 +599,34 @@ export async function getPetData(petId: string): Promise<PetData> {
         };
       })
       .sort((a, b) => b.administered_on.localeCompare(a.administered_on));
+
+    const treatments: Treatment[] = treatSnap.docs
+      .map((item) => {
+        const raw = item.data();
+        return {
+          id: item.id,
+          owner_id: String(raw.owner_id),
+          pet_id: String(raw.pet_id),
+          kind: (raw.kind === "medication" ? "medication" : "parasite") as TreatmentKind,
+          category: String(raw.category || ""),
+          name: String(raw.name || ""),
+          dosage: String(raw.dosage || ""),
+          frequency_days:
+            raw.frequency_days !== null && raw.frequency_days !== undefined
+              ? Number(raw.frequency_days)
+              : null,
+          administered_on: String(raw.administered_on),
+          next_due_on: raw.next_due_on ? String(raw.next_due_on) : null,
+          notes: String(raw.notes || ""),
+          created_at: toIso(raw.createdAt),
+        };
+      })
+      .sort((a, b) => {
+        if (a.next_due_on && b.next_due_on) {
+          return a.next_due_on.localeCompare(b.next_due_on);
+        }
+        return b.administered_on.localeCompare(a.administered_on);
+      });
 
     const vets: VetContact[] = vetSnap.docs
       .map((item) => {
@@ -539,7 +698,20 @@ export async function getPetData(petId: string): Promise<PetData> {
       })
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
 
-    return { vaccinations, vets, memories, walks, vouchers, activeWalk };
+    const petTag = tagSnap.docs[0]
+      ? mapPetTag(tagSnap.docs[0].id, tagSnap.docs[0].data())
+      : null;
+
+    return {
+      vaccinations,
+      treatments,
+      vets,
+      memories,
+      walks,
+      vouchers,
+      activeWalk,
+      petTag,
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, `pets/${petId}/data`);
   }
@@ -618,26 +790,78 @@ export async function saveVet(input: VetInput, id?: string): Promise<void> {
   const owner = ownerId();
   const docId = id || newId();
   const path = `vet_contacts/${docId}`;
+  const cleanFields = {
+    name: input.name.trim().slice(0, 160),
+    clinic: (input.clinic || "").trim().slice(0, 160),
+    phone: input.phone.trim().slice(0, 32),
+    address: (input.address || "").trim().slice(0, 300),
+    notes: (input.notes || "").trim().slice(0, 2000),
+  };
   try {
     const ref = doc(db, "vet_contacts", docId);
     if (id) {
       await updateDoc(ref, {
-        name: input.name,
-        clinic: input.clinic,
-        phone: input.phone,
-        address: input.address,
-        notes: input.notes,
+        ...cleanFields,
         updatedAt: serverTimestamp(),
       });
     } else {
       await setDoc(ref, {
         owner_id: owner,
         pet_id: input.pet_id,
-        name: input.name,
-        clinic: input.clinic,
-        phone: input.phone,
-        address: input.address,
-        notes: input.notes,
+        ...cleanFields,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      id ? OperationType.UPDATE : OperationType.CREATE,
+      path,
+    );
+  }
+}
+
+type TreatmentInput = Omit<Treatment, "id" | "owner_id" | "created_at">;
+
+export async function saveTreatment(
+  input: TreatmentInput,
+  id?: string,
+): Promise<void> {
+  const owner = ownerId();
+  const docId = id || newId();
+  const path = `treatments/${docId}`;
+  const cleanName = input.name.trim().slice(0, 160);
+  if (!cleanName) throw new Error("USER:მიუთითე პრეპარატის ან პროცედურის სახელი.");
+  const freq =
+    input.frequency_days !== null &&
+    input.frequency_days !== undefined &&
+    Number.isFinite(input.frequency_days)
+      ? Math.max(0, Math.min(3650, Math.round(input.frequency_days)))
+      : null;
+
+  const cleanFields = {
+    kind: (input.kind === "medication" ? "medication" : "parasite") as TreatmentKind,
+    category: (input.category || "").trim().slice(0, 60),
+    name: cleanName,
+    dosage: (input.dosage || "").trim().slice(0, 120),
+    frequency_days: freq,
+    administered_on: input.administered_on,
+    next_due_on: input.next_due_on || null,
+    notes: (input.notes || "").trim().slice(0, 2000),
+  };
+  try {
+    const ref = doc(db, "treatments", docId);
+    if (id) {
+      await updateDoc(ref, {
+        ...cleanFields,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        owner_id: owner,
+        pet_id: input.pet_id,
+        ...cleanFields,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -652,7 +876,7 @@ export async function saveVet(input: VetInput, id?: string): Promise<void> {
 }
 
 export async function deleteRecord(
-  table: "vaccinations" | "vet_contacts" | "memories",
+  table: "vaccinations" | "treatments" | "vet_contacts" | "memories",
   id: string,
 ): Promise<void> {
   ownerId();
@@ -661,6 +885,149 @@ export async function deleteRecord(
     await deleteDoc(doc(db, table, id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+async function makeTagThumbnail(photoPath: string): Promise<string | null> {
+  try {
+    const src = await signedPhoto(photoPath);
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Thumbnail failed"));
+      el.src = src;
+    });
+    const maxDim = 280;
+    const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+    const w = Math.max(1, Math.round(img.width * scale));
+    const h = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, w, h);
+    for (const q of [0.76, 0.6, 0.45]) {
+      const out = canvas.toDataURL("image/jpeg", q);
+      if (out.length <= 165_000) return out;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function savePetTag(
+  pet: Pet,
+  input: {
+    owner_name: string;
+    emergency_phone: string;
+    alt_phone?: string | null;
+    city?: string;
+    medical_note?: string;
+    reward_note?: string;
+    active: boolean;
+    lost_mode: boolean;
+  },
+  existing?: PetTag | null,
+): Promise<PetTag> {
+  const owner = ownerId();
+  const docId = existing?.id || newId();
+  const path = `pet_tags/${docId}`;
+
+  const ownerName = input.owner_name.trim().slice(0, 100);
+  const emergencyPhone = input.emergency_phone.trim().slice(0, 32);
+  if (!ownerName) throw new Error("USER:მიუთითე პატრონის სახელი.");
+  if (emergencyPhone.length < 7) {
+    throw new Error("USER:მიუთითე სწორი საკონტაქტო ტელეფონის ნომერი.");
+  }
+
+  const thumbnail =
+    (await makeTagThumbnail(pet.photo_path)) ?? existing?.photo_data_url ?? null;
+
+  const cleanFields = {
+    pet_name: pet.name.trim().slice(0, 60),
+    species: pet.species,
+    breed: pet.breed.trim().slice(0, 100),
+    age_text: ageLabel(pet.birth_date).slice(0, 60),
+    microchip: pet.microchip?.trim().slice(0, 100) || null,
+    owner_name: ownerName,
+    emergency_phone: emergencyPhone,
+    alt_phone: input.alt_phone?.trim().slice(0, 32) || null,
+    city: (input.city || "").trim().slice(0, 120),
+    medical_note: (input.medical_note || "").trim().slice(0, 600),
+    reward_note: (input.reward_note || "").trim().slice(0, 300),
+    photo_data_url: thumbnail,
+    active: input.active,
+    lost_mode: input.lost_mode,
+  };
+
+  try {
+    const ref = doc(db, "pet_tags", docId);
+    if (existing) {
+      await updateDoc(ref, {
+        ...cleanFields,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        owner_id: owner,
+        pet_id: pet.id,
+        ...cleanFields,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    const nowIso = new Date().toISOString();
+    return {
+      id: docId,
+      owner_id: owner,
+      pet_id: pet.id,
+      ...cleanFields,
+      created_at: existing?.created_at || nowIso,
+      updated_at: nowIso,
+    };
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      existing ? OperationType.UPDATE : OperationType.CREATE,
+      path,
+    );
+  }
+}
+
+export async function deletePetTag(tagId: string): Promise<void> {
+  ownerId();
+  const path = `pet_tags/${tagId}`;
+  try {
+    await deleteDoc(doc(db, "pet_tags", tagId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function getPetTagPublic(tagId: string): Promise<PetTag | null> {
+  const cleanId = tagId.trim();
+  if (!/^[a-zA-Z0-9_-]{16,128}$/.test(cleanId)) return null;
+  try {
+    const snap = await withTransientRetry(() =>
+      getDoc(doc(db, "pet_tags", cleanId)),
+    );
+    if (!snap.exists()) return null;
+    const tag = mapPetTag(snap.id, snap.data());
+    if (!tag.active && auth.currentUser?.uid !== tag.owner_id) {
+      return null;
+    }
+    return tag;
+  } catch (error) {
+    const code =
+      typeof error === "object" && error && "code" in error
+        ? String((error as { code?: unknown }).code)
+        : "";
+    if (code === "permission-denied" || code === "not-found") {
+      return null;
+    }
+    throw error;
   }
 }
 
@@ -676,11 +1043,12 @@ export async function saveMemory(
   if (!photoPath) throw new Error("USER:ჯერ აირჩიე ფოტო.");
   const docId = previous?.id || newId();
   const path = `memories/${docId}`;
+  const cleanCaption = input.caption.trim().slice(0, 300);
   try {
     const ref = doc(db, "memories", docId);
     if (previous) {
       await updateDoc(ref, {
-        caption: input.caption,
+        caption: cleanCaption,
         photo_path: photoPath,
         taken_on: input.taken_on,
         updatedAt: serverTimestamp(),
@@ -689,7 +1057,7 @@ export async function saveMemory(
       await setDoc(ref, {
         owner_id: owner,
         pet_id: input.pet_id,
-        caption: input.caption,
+        caption: cleanCaption,
         photo_path: photoPath,
         taken_on: input.taken_on,
         createdAt: serverTimestamp(),
@@ -845,10 +1213,18 @@ export async function applyForBooth(input: {
   const owner = ownerId();
   const id = newId();
   const path = `partner_applications/${id}`;
+  const cleanPayload = {
+    business_name: input.business_name.trim().slice(0, 160),
+    contact_name: input.contact_name.trim().slice(0, 160),
+    email: input.email.trim().slice(0, 254),
+    phone: input.phone.trim().slice(0, 32),
+    category: input.category,
+    message: input.message.trim().slice(0, 3000),
+  };
   try {
     await setDoc(doc(db, "partner_applications", id), {
       owner_id: owner,
-      ...input,
+      ...cleanPayload,
       status: "pending",
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),

@@ -102,20 +102,60 @@ export type WalkSession = {
   distance_m: number;
   paw_coins: number;
 };
+export type TreatmentKind = "parasite" | "medication";
+export type Treatment = {
+  id: string;
+  owner_id: string;
+  pet_id: string;
+  kind: TreatmentKind;
+  category: string;
+  name: string;
+  dosage: string;
+  frequency_days: number | null;
+  administered_on: string;
+  next_due_on: string | null;
+  notes: string;
+  created_at: string;
+};
+export type PetTag = {
+  id: string;
+  owner_id: string;
+  pet_id: string;
+  pet_name: string;
+  species: Species;
+  breed: string;
+  age_text: string;
+  microchip: string | null;
+  owner_name: string;
+  emergency_phone: string;
+  alt_phone: string | null;
+  city: string;
+  medical_note: string;
+  reward_note: string;
+  photo_data_url: string | null;
+  active: boolean;
+  lost_mode: boolean;
+  created_at: string;
+  updated_at: string;
+};
 export type Profile = { id: string; display_name: string; created_at: string };
 export type PetData = {
   vaccinations: Vaccination[];
+  treatments: Treatment[];
   vets: VetContact[];
   memories: Memory[];
   walks: WalkSession[];
   vouchers: Voucher[];
   activeWalk: WalkSession | null;
+  petTag: PetTag | null;
 };
 export const emptyPetData = (): PetData => ({
   vaccinations: [],
+  treatments: [],
   vets: [],
   memories: [],
   walks: [],
   vouchers: [],
   activeWalk: null,
+  petTag: null,
 });

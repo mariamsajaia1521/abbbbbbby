@@ -237,6 +237,76 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidTreatment(data) {
+      return data.keys().hasAll([
+          'owner_id', 'pet_id', 'kind', 'category', 'name', 'dosage',
+          'frequency_days', 'administered_on', 'next_due_on', 'notes',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'owner_id', 'pet_id', 'kind', 'category', 'name', 'dosage',
+          'frequency_days', 'administered_on', 'next_due_on', 'notes',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.owner_id == request.auth.uid &&
+        isValidId(data.pet_id) &&
+        data.kind in ['parasite', 'medication'] &&
+        data.category is string &&
+        data.category.size() <= 60 &&
+        isNonEmptyString(data.name, 1, 160) &&
+        data.dosage is string &&
+        data.dosage.size() <= 120 &&
+        (data.frequency_days == null || (data.frequency_days is int && data.frequency_days >= 0 && data.frequency_days <= 3650)) &&
+        isValidDateString(data.administered_on) &&
+        (data.next_due_on == null || isValidDateString(data.next_due_on)) &&
+        data.notes is string &&
+        data.notes.size() <= 2000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPetTag(data) {
+      return data.keys().hasAll([
+          'owner_id', 'pet_id', 'pet_name', 'species', 'breed', 'age_text',
+          'microchip', 'owner_name', 'emergency_phone', 'alt_phone', 'city',
+          'medical_note', 'reward_note', 'photo_data_url', 'active', 'lost_mode',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'owner_id', 'pet_id', 'pet_name', 'species', 'breed', 'age_text',
+          'microchip', 'owner_name', 'emergency_phone', 'alt_phone', 'city',
+          'medical_note', 'reward_note', 'photo_data_url', 'active', 'lost_mode',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.owner_id == request.auth.uid &&
+        isValidId(data.pet_id) &&
+        isNonEmptyString(data.pet_name, 1, 60) &&
+        data.species in ['dog', 'cat'] &&
+        isNonEmptyString(data.breed, 1, 100) &&
+        data.age_text is string &&
+        data.age_text.size() <= 60 &&
+        isOptionalString(data.microchip, 100) &&
+        isNonEmptyString(data.owner_name, 1, 100) &&
+        isNonEmptyString(data.emergency_phone, 7, 32) &&
+        isOptionalString(data.alt_phone, 32) &&
+        data.city is string &&
+        data.city.size() <= 120 &&
+        data.medical_note is string &&
+        data.medical_note.size() <= 600 &&
+        data.reward_note is string &&
+        data.reward_note.size() <= 300 &&
+        (data.photo_data_url == null || (
+          data.photo_data_url is string &&
+          data.photo_data_url.size() >= 24 &&
+          data.photo_data_url.size() <= 180000 &&
+          data.photo_data_url.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$')
+        )) &&
+        data.active is bool &&
+        data.lost_mode is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     match /test/connection {
       allow get: if true;
       allow list, write: if false;
@@ -436,6 +506,57 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update, delete: if false;
+    }
+
+    match /treatments/{treatmentId} {
+      allow get: if isValidId(treatmentId) && isOwner(existing().owner_id);
+      allow list: if isVerified() && existing().owner_id == request.auth.uid;
+      allow create: if isValidId(treatmentId) &&
+        isVerified() &&
+        isValidTreatment(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        ownsPet(incoming().pet_id);
+      allow update: if isValidId(treatmentId) &&
+        isOwner(existing().owner_id) &&
+        isValidTreatment(incoming()) &&
+        incoming().owner_id == existing().owner_id &&
+        incoming().pet_id == existing().pet_id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'kind', 'category', 'name', 'dosage', 'frequency_days',
+          'administered_on', 'next_due_on', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isValidId(treatmentId) && isOwner(existing().owner_id);
+    }
+
+    match /pet_tags/{tagId} {
+      allow get: if isValidId(tagId) && (
+        existing().active == true || isOwner(existing().owner_id)
+      );
+      allow list: if isVerified() && existing().owner_id == request.auth.uid;
+      allow create: if isValidId(tagId) &&
+        tagId.size() >= 16 &&
+        isVerified() &&
+        isValidPetTag(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        ownsPet(incoming().pet_id);
+      allow update: if isValidId(tagId) &&
+        isOwner(existing().owner_id) &&
+        isValidPetTag(incoming()) &&
+        incoming().owner_id == existing().owner_id &&
+        incoming().pet_id == existing().pet_id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'pet_name', 'species', 'breed', 'age_text', 'microchip',
+          'owner_name', 'emergency_phone', 'alt_phone', 'city',
+          'medical_note', 'reward_note', 'photo_data_url',
+          'active', 'lost_mode', 'updatedAt'
+        ]);
+      allow delete: if isValidId(tagId) && isOwner(existing().owner_id);
     }
   }
 }

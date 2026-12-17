@@ -318,6 +318,10 @@ function PartnerApplication({ onClose }: { onClose: () => void }) {
       setError("მიუთითე სწორი ტელეფონის ნომერი.");
       return;
     }
+    if (value("message").length < 10) {
+      setError("გთხოვ, მოკლედ აღწერე შენი ბიზნესი (მინიმუმ 10 სიმბოლო).");
+      return;
+    }
     lock.current = true;
     setBusy(true);
     setError("");

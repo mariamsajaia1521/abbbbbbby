@@ -13,7 +13,11 @@ import {
   type User,
 } from "firebase/auth";
 import { getPetData, getPets, getProfile, saveProfile } from "./api";
-import { loadLockConfig, type AppLockConfig } from "./appLock";
+import {
+  hasLockPromptCompleted,
+  loadLockConfig,
+  type AppLockConfig,
+} from "./appLock";
 import { Auth } from "./AuthViews";
 import { entryGate, phoneHref } from "./domain";
 import {
@@ -25,9 +29,10 @@ import {
   type DeleteTarget,
   type Editor,
 } from "./HealthHub";
-import { LockScreen } from "./LockScreen";
+import { AppLockSetupDialog, LockScreen } from "./LockScreen";
 import { PetWizard } from "./PetWizard";
 import { ProfilePage } from "./ProfilePage";
+import { PublicTagPage } from "./PublicTagPage";
 import { auth, errorMessage, isConfigured } from "./firebase";
 import {
   Brand,
@@ -97,7 +102,15 @@ function currentPage(): Page {
   );
 }
 
+function readPublicTagParam(): string {
+  const fromQuery = new URLSearchParams(window.location.search).get("tag");
+  if (fromQuery) return fromQuery.trim();
+  const hashMatch = /^#tag=([^&]+)$/.exec(window.location.hash);
+  return hashMatch ? decodeURIComponent(hashMatch[1]).trim() : "";
+}
+
 export default function App() {
+  const [publicTagId, setPublicTagId] = useState<string>(readPublicTagParam);
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState("");
@@ -111,6 +124,16 @@ export default function App() {
   const [verifyNotice, setVerifyNotice] = useState("");
   const [resendCooldown, setResendCooldown] = useState(0);
   const userRef = useRef<User | null>(null);
+
+  useEffect(() => {
+    const syncTagFromUrl = () => setPublicTagId(readPublicTagParam());
+    window.addEventListener("popstate", syncTagFromUrl);
+    window.addEventListener("hashchange", syncTagFromUrl);
+    return () => {
+      window.removeEventListener("popstate", syncTagFromUrl);
+      window.removeEventListener("hashchange", syncTagFromUrl);
+    };
+  }, []);
 
   useEffect(() => {
     if (!isConfigured) {
@@ -183,6 +206,9 @@ export default function App() {
     setPets(null);
     setProfile(null);
     setUser(null);
+    setDataError("");
+    setVerifyError("");
+    setVerifyNotice("");
   }
 
   async function checkVerification() {
@@ -193,6 +219,9 @@ export default function App() {
     setVerifyNotice("");
     try {
       await current.reload();
+      if (auth.currentUser?.emailVerified) {
+        await auth.currentUser.getIdToken(true);
+      }
       setVerifyTick((value) => value + 1);
       if (!auth.currentUser?.emailVerified) {
         setVerifyNotice(
@@ -223,6 +252,26 @@ export default function App() {
     } finally {
       setVerifyBusy(false);
     }
+  }
+
+  function exitPublicTag() {
+    const cleanUrl = new URL(window.location.href);
+    cleanUrl.searchParams.delete("tag");
+    if (cleanUrl.hash.startsWith("#tag=")) cleanUrl.hash = "";
+    history.replaceState(null, "", cleanUrl.toString());
+    setPublicTagId("");
+  }
+
+  function openPublicTag(tagId: string) {
+    const nextUrl = new URL(window.location.href);
+    nextUrl.searchParams.set("tag", tagId);
+    nextUrl.hash = "";
+    history.pushState(null, "", nextUrl.toString());
+    setPublicTagId(tagId);
+  }
+
+  if (publicTagId) {
+    return <PublicTagPage tagId={publicTagId} onExitToApp={exitPublicTag} />;
   }
 
   if (authLoading)
@@ -331,6 +380,7 @@ export default function App() {
       profile={profile}
       setProfile={setProfile}
       logout={logout}
+      onPreviewTag={openPublicTag}
     />
   );
 }
@@ -342,6 +392,7 @@ function Workspace({
   profile,
   setProfile,
   logout,
+  onPreviewTag,
 }: {
   user: User;
   pets: Pet[];
@@ -349,6 +400,7 @@ function Workspace({
   profile: Profile | null;
   setProfile: (profile: Profile | null) => void;
   logout: () => Promise<void>;
+  onPreviewTag: (tagId: string) => void;
 }) {
   const [petId, setPetId] = useState(pets[0].id);
   const pet = pets.find((friend) => friend.id === petId) || pets[0];
@@ -365,6 +417,9 @@ function Workspace({
   );
   const [locked, setLocked] = useState<boolean>(() =>
     Boolean(loadLockConfig(user.uid)?.autoLock),
+  );
+  const [lockSetupOpen, setLockSetupOpen] = useState<boolean>(
+    () => !loadLockConfig(user.uid) && !hasLockPromptCompleted(user.uid),
   );
   const hiddenAtRef = useRef<number | null>(null);
   const sequence = useRef(0);
@@ -464,7 +519,12 @@ function Workspace({
             />
           )}
           {page === "health" && (
-            <HealthPage data={data} edit={setEditor} remove={setDeleting} />
+            <HealthPage
+              pet={pet}
+              data={data}
+              edit={setEditor}
+              remove={setDeleting}
+            />
           )}
           {page === "memories" && (
             <MemoriesPage data={data} edit={setEditor} remove={setDeleting} />
@@ -502,6 +562,8 @@ function Workspace({
               onPetDeleted={() =>
                 setPets(pets.filter((item) => item.id !== pet.id))
               }
+              onRefresh={refresh}
+              onPreviewTag={onPreviewTag}
               logout={logout}
               walkActive={tracker.active}
               lockConfig={lockConfig}
@@ -679,6 +741,7 @@ function Workspace({
       </nav>
       {editor && (
         <RecordEditor
+          key={`${editor.kind}-${editor.item?.id || "new"}`}
           editor={editor}
           pet={pet}
           primaryVet={primaryVet}
@@ -719,6 +782,22 @@ function Workspace({
             კარგი
           </button>
         </div>
+      )}
+      {lockSetupOpen && !locked && (
+        <AppLockSetupDialog
+          uid={user.uid}
+          userLabel={profile?.display_name || user.email || pet.name || "PetLog"}
+          existingConfig={lockConfig}
+          onConfigured={(next, biometricActive) => {
+            setLockConfig(next);
+            setToast(
+              biometricActive
+                ? "Face ID და პირადი კოდი ჩართულია."
+                : "პირადი კოდი დაყენებულია.",
+            );
+          }}
+          onClose={() => setLockSetupOpen(false)}
+        />
       )}
       {locked && lockConfig && (
         <LockScreen

@@ -77,6 +77,15 @@ export function PetWizard({
       return;
     }
     if (step === 2) {
+      const normalizedWeight = Number(weight.trim().replace(",", "."));
+      if (
+        !Number.isFinite(normalizedWeight) ||
+        normalizedWeight < 0.05 ||
+        normalizedWeight > 200
+      ) {
+        setError("მიუთითე სწორი წონა კილოგრამებში (0.05-დან 200 კგ-მდე).");
+        return;
+      }
       const hasAnyVet = Boolean(
         vetName.trim() || vetPhone.trim() || vetClinic.trim(),
       );
@@ -114,7 +123,7 @@ export function PetWizard({
           gender,
           breed,
           birth_date: birth,
-          weight_kg: Number(weight),
+          weight_kg: Number(weight.replace(",", ".")),
           microchip: microchip || null,
         },
         file,
@@ -211,12 +220,12 @@ export function PetWizard({
                   <strong>
                     {preview || existing ? "ფოტოს შეცვლა" : "ატვირთე მისი ფოტო"}
                   </strong>
-                  <small>JPG, PNG ან WebP · მაქსიმუმ 8 მბ</small>
+                  <small>JPG, PNG, WebP ან iPhone ფოტო</small>
                 </span>
                 <Upload size={20} />
                 <input
                   type="file"
-                  accept="image/jpeg,image/png,image/webp"
+                  accept="image/*"
                   aria-label="ცხოველის ფოტოს ატვირთვა"
                   onChange={(event) => {
                     const chosen = event.target.files?.[0];
@@ -318,15 +327,15 @@ export function PetWizard({
                 <label className="field">
                   წონა, კგ
                   <input
-                    type="number"
+                    type="text"
                     inputMode="decimal"
                     value={weight}
-                    onChange={(event) => setWeight(event.target.value)}
+                    onChange={(event) =>
+                      setWeight(event.target.value.replace(/[^0-9.,]/g, ""))
+                    }
                     required
-                    min="0.05"
-                    max="200"
-                    step="0.01"
-                    placeholder="კილოგრამი"
+                    maxLength={10}
+                    placeholder="მაგ: 12.5"
                   />
                 </label>
               </div>

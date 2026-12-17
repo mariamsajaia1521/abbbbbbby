@@ -1,24 +1,37 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { User } from "firebase/auth";
-import { deletePet, getProfile, saveProfile } from "./api";
+import { QRCodeSVG } from "qrcode.react";
+import {
+  deletePet,
+  deletePetTag,
+  getProfile,
+  savePetTag,
+  saveProfile,
+} from "./api";
 import {
   disableAppLock,
   disableBiometric,
   enableBiometric,
   isBiometricSupported,
   isValidPin,
+  markLockPromptCompleted,
   setAutoLock,
   setUserPin,
   type AppLockConfig,
 } from "./appLock";
+import { downloadCollarTagPng } from "./collarTagCard";
 import { ageLabel, formatDate, today } from "./dates";
 import { phoneHref } from "./domain";
 import { errorMessage } from "./firebase";
 import { PetWizard } from "./PetWizard";
 import { VaccinationBadge } from "./HealthHub";
 import {
+  AlertTriangle,
   ArrowRight,
+  Check,
+  Copy,
   Download,
+  ExternalLink,
   FaceId,
   FileText,
   KeyRound,
@@ -26,6 +39,7 @@ import {
   LogOut,
   Pencil,
   Phone,
+  QrCode,
   ShieldCheck,
   Trash2,
   Unlock,
@@ -39,6 +53,12 @@ import {
 } from "./components/UI";
 import type { Pet, PetData, Profile } from "./types";
 
+function buildTagUrl(tagId: string): string {
+  const base = import.meta.env.BASE_URL || "/";
+  const normalizedBase = base.endsWith("/") ? base : `${base}/`;
+  return `${window.location.origin}${normalizedBase}?tag=${encodeURIComponent(tagId)}`;
+}
+
 export function ProfilePage({
   pet,
   data,
@@ -47,6 +67,8 @@ export function ProfilePage({
   onProfile,
   onPetSaved,
   onPetDeleted,
+  onRefresh,
+  onPreviewTag,
   logout,
   walkActive,
   lockConfig,
@@ -60,6 +82,8 @@ export function ProfilePage({
   onProfile: (profile: Profile | null) => void;
   onPetSaved: (pet: Pet) => void | Promise<void>;
   onPetDeleted: () => void;
+  onRefresh: () => Promise<void>;
+  onPreviewTag: (tagId: string) => void;
   logout: () => Promise<void>;
   walkActive: boolean;
   lockConfig: AppLockConfig | null;
@@ -75,6 +99,31 @@ export function ProfilePage({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
+  const [displayNameDraft, setDisplayNameDraft] = useState(
+    profile?.display_name || "",
+  );
+
+  // Anti-loss QR collar tag state
+  const [tagModalOpen, setTagModalOpen] = useState(false);
+  const [tagOwnerName, setTagOwnerName] = useState(
+    data.petTag?.owner_name || profile?.display_name || "",
+  );
+  const [tagPhone, setTagPhone] = useState(
+    data.petTag?.emergency_phone || data.vets[0]?.phone || "",
+  );
+  const [tagAltPhone, setTagAltPhone] = useState(data.petTag?.alt_phone || "");
+  const [tagCity, setTagCity] = useState(data.petTag?.city || "");
+  const [tagMedical, setTagMedical] = useState(data.petTag?.medical_note || "");
+  const [tagReward, setTagReward] = useState(data.petTag?.reward_note || "");
+  const [tagActive, setTagActive] = useState(data.petTag?.active ?? true);
+  const [tagLostMode, setTagLostMode] = useState(
+    data.petTag?.lost_mode ?? false,
+  );
+  const [tagBusy, setTagBusy] = useState(false);
+  const [tagError, setTagError] = useState("");
+  const [tagNotice, setTagNotice] = useState("");
+  const [copiedTag, setCopiedTag] = useState(false);
+  const qrSvgRef = useRef<SVGSVGElement | null>(null);
 
   // App lock states
   const [pinDraft, setPinDraft] = useState("");
@@ -83,6 +132,32 @@ export function ProfilePage({
   const [lockError, setLockError] = useState("");
   const [lockSaved, setLockSaved] = useState("");
   const [bioSupported, setBioSupported] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    setDisplayNameDraft(profile?.display_name || "");
+  }, [profile?.display_name]);
+
+  useEffect(() => {
+    if (data.petTag) {
+      setTagOwnerName(data.petTag.owner_name);
+      setTagPhone(data.petTag.emergency_phone);
+      setTagAltPhone(data.petTag.alt_phone || "");
+      setTagCity(data.petTag.city);
+      setTagMedical(data.petTag.medical_note);
+      setTagReward(data.petTag.reward_note);
+      setTagActive(data.petTag.active);
+      setTagLostMode(data.petTag.lost_mode);
+    } else {
+      setTagOwnerName(profile?.display_name || "");
+      setTagPhone("");
+      setTagAltPhone("");
+      setTagCity("");
+      setTagMedical("");
+      setTagReward("");
+      setTagActive(true);
+      setTagLostMode(false);
+    }
+  }, [data.petTag, pet.id, profile?.display_name]);
 
   useEffect(() => {
     let active = true;
@@ -97,20 +172,130 @@ export function ProfilePage({
   async function updateProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
-    const name = String(
-      new FormData(event.currentTarget).get("display_name") || "",
-    );
     setBusy(true);
     setError("");
     setSaved(false);
     try {
-      await saveProfile(name);
+      await saveProfile(displayNameDraft);
       onProfile(await getProfile());
       setSaved(true);
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleSaveTag(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (tagBusy) return;
+    setTagError("");
+    setTagNotice("");
+    if (!tagOwnerName.trim()) {
+      setTagError("მიუთითე პატრონის სახელი.");
+      return;
+    }
+    if (!phoneHref(tagPhone)) {
+      setTagError("მიუთითე სწორი ტელეფონის ნომერი (7–15 ციფრი).");
+      return;
+    }
+    if (tagAltPhone.trim() && !phoneHref(tagAltPhone)) {
+      setTagError("სათადარიგო ნომერი არასწორია.");
+      return;
+    }
+    setTagBusy(true);
+    try {
+      await savePetTag(
+        pet,
+        {
+          owner_name: tagOwnerName,
+          emergency_phone: tagPhone,
+          alt_phone: tagAltPhone.trim() || null,
+          city: tagCity,
+          medical_note: tagMedical,
+          reward_note: tagReward,
+          active: tagActive,
+          lost_mode: tagLostMode,
+        },
+        data.petTag,
+      );
+      await onRefresh();
+      setTagNotice("QR საყელო შენახულია და მზადაა სკანირებისთვის.");
+    } catch (cause) {
+      setTagError(errorMessage(cause));
+    } finally {
+      setTagBusy(false);
+    }
+  }
+
+  async function handleQuickLostToggle() {
+    if (tagBusy || !data.petTag) return;
+    setTagBusy(true);
+    setTagError("");
+    setTagNotice("");
+    try {
+      const nextLost = !data.petTag.lost_mode;
+      await savePetTag(
+        pet,
+        {
+          owner_name: data.petTag.owner_name,
+          emergency_phone: data.petTag.emergency_phone,
+          alt_phone: data.petTag.alt_phone,
+          city: data.petTag.city,
+          medical_note: data.petTag.medical_note,
+          reward_note: data.petTag.reward_note,
+          active: nextLost ? true : data.petTag.active,
+          lost_mode: nextLost,
+        },
+        data.petTag,
+      );
+      await onRefresh();
+      setTagNotice(
+        nextLost
+          ? "SOS დაკარგვის რეჟიმი ჩართულია!"
+          : "SOS დაკარგვის რეჟიმი გამორთულია.",
+      );
+    } catch (cause) {
+      setTagError(errorMessage(cause));
+    } finally {
+      setTagBusy(false);
+    }
+  }
+
+  async function handleDeleteTag() {
+    if (tagBusy || !data.petTag) return;
+    setTagBusy(true);
+    setTagError("");
+    try {
+      await deletePetTag(data.petTag.id);
+      await onRefresh();
+      setTagNotice("QR საყელო წაიშალა.");
+    } catch (cause) {
+      setTagError(errorMessage(cause));
+    } finally {
+      setTagBusy(false);
+    }
+  }
+
+  async function handleDownloadTagCard() {
+    if (!data.petTag) return;
+    setTagError("");
+    try {
+      await downloadCollarTagPng(data.petTag, qrSvgRef.current);
+    } catch (cause) {
+      setTagError(errorMessage(cause));
+    }
+  }
+
+  async function handleCopyTagLink() {
+    if (!data.petTag) return;
+    const url = buildTagUrl(data.petTag.id);
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedTag(true);
+      window.setTimeout(() => setCopiedTag(false), 2500);
+    } catch {
+      setTagError("ბმულის კოპირება ვერ მოხერხდა.");
     }
   }
 
@@ -166,6 +351,7 @@ export function ProfilePage({
     setLockBusy(true);
     try {
       const next = await setUserPin(user.uid, cleanPin);
+      markLockPromptCompleted(user.uid);
       onLockConfigChange(next);
       setPinDraft("");
       setPinConfirm("");
@@ -346,16 +532,16 @@ export function ProfilePage({
               <span>აცრა</span>
             </div>
             <div>
+              <strong>{data.treatments.length}</strong>
+              <span>პროცედურა</span>
+            </div>
+            <div>
               <strong>{data.vets.length}</strong>
               <span>ვეტერინარი</span>
             </div>
             <div>
               <strong>{totalKm.toFixed(1)} კმ</strong>
               <span>სეირნობა</span>
-            </div>
-            <div>
-              <strong>{data.memories.length}</strong>
-              <span>მოგონება</span>
             </div>
           </div>
           {pdfError && <ErrorNotice message={pdfError} />}
@@ -379,6 +565,127 @@ export function ProfilePage({
               დოკუმენტის ნახვა
             </Button>
           </div>
+        </section>
+
+        <section className="card collar-tag-card">
+          <div className="card-heading">
+            <div>
+              <span className="eyebrow">დაკარგვისგან დაცვა</span>
+              <h2>QR დამცავი საყელო</h2>
+            </div>
+            <span
+              className={`badge ${
+                data.petTag?.lost_mode
+                  ? "rose"
+                  : data.petTag?.active
+                    ? "sage"
+                    : "neutral"
+              }`}
+            >
+              {data.petTag?.lost_mode
+                ? "SOS · დაკარგულია!"
+                : data.petTag?.active
+                  ? "აქტიურია"
+                  : "არ არის დაყენებული"}
+            </span>
+          </div>
+          <p className="muted">
+            შექმენი უნიკალური QR ბარათი {pet.name}-ს საყელოსთვის. დაკარგვის
+            შემთხვევაში ნებისმიერი ადამიანი დაასკანერებს კოდს კამერით და
+            დაგირეკავს ერთი შეხებით.
+          </p>
+
+          {data.petTag ? (
+            <div className="collar-tag-preview-row">
+              <div className="collar-qr-box">
+                <QRCodeSVG
+                  ref={qrSvgRef}
+                  value={buildTagUrl(data.petTag.id)}
+                  size={128}
+                  level="M"
+                  marginSize={1}
+                  title={`${pet.name} QR საყელო`}
+                />
+              </div>
+              <div className="collar-tag-meta">
+                <strong>{data.petTag.owner_name}</strong>
+                <span>{data.petTag.emergency_phone}</span>
+                {data.petTag.city && <small>{data.petTag.city}</small>}
+                <div className="collar-tag-buttons">
+                  <Button
+                    type="button"
+                    variant="primary"
+                    onClick={() => void handleDownloadTagCard()}
+                  >
+                    <Download size={15} />
+                    QR ბარათი (PNG)
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={data.petTag.lost_mode ? "danger" : "secondary"}
+                    busy={tagBusy}
+                    onClick={() => void handleQuickLostToggle()}
+                  >
+                    <AlertTriangle size={15} />
+                    {data.petTag.lost_mode
+                      ? "SOS გამორთვა"
+                      : "დაკარგვის რეჟიმი"}
+                  </Button>
+                </div>
+                <div className="collar-tag-links">
+                  <button
+                    type="button"
+                    className="text-link"
+                    onClick={() => {
+                      setTagError("");
+                      setTagNotice("");
+                      setTagModalOpen(true);
+                    }}
+                  >
+                    <Pencil size={14} />
+                    მონაცემების რედაქტირება
+                  </button>
+                  <button
+                    type="button"
+                    className="text-link"
+                    onClick={() => void handleCopyTagLink()}
+                  >
+                    {copiedTag ? <Check size={14} /> : <Copy size={14} />}
+                    {copiedTag ? "კოპირებულია" : "ბმულის კოპირება"}
+                  </button>
+                  <button
+                    type="button"
+                    className="text-link"
+                    onClick={() => onPreviewTag(data.petTag!.id)}
+                  >
+                    <ExternalLink size={14} />
+                    საჯარო ბარათის ნახვა
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="passport-card-actions">
+              <Button
+                type="button"
+                variant="terracotta"
+                onClick={() => {
+                  setTagError("");
+                  setTagNotice("");
+                  setTagModalOpen(true);
+                }}
+              >
+                <QrCode size={17} />
+                QR საყელოს გააქტიურება
+              </Button>
+            </div>
+          )}
+          {tagError && !tagModalOpen && <ErrorNotice message={tagError} />}
+          {tagNotice && !tagModalOpen && (
+            <p className="success-notice" role="status">
+              {tagNotice}
+            </p>
+          )}
         </section>
 
         <section className="card security-lock-card">
@@ -528,7 +835,11 @@ export function ProfilePage({
                 როგორ მოგმართოთ?
                 <input
                   name="display_name"
-                  defaultValue={profile?.display_name || ""}
+                  value={displayNameDraft}
+                  onChange={(event) => {
+                    setDisplayNameDraft(event.target.value);
+                    if (saved) setSaved(false);
+                  }}
                   maxLength={100}
                   autoComplete="given-name"
                   placeholder="შენი სახელი"
@@ -762,7 +1073,184 @@ export function ProfilePage({
                 <p className="cv-empty">ვეტერინარის კონტაქტები ჯერ არ არის.</p>
               )}
             </section>
+
+            {data.treatments.length > 0 && (
+              <section className="cv-section">
+                <div className="cv-section-head">
+                  <h3>პარაზიტებისგან დაცვა და წამლები</h3>
+                  <span>{data.treatments.length} ჩანაწერი</span>
+                </div>
+                <div className="cv-vet-list">
+                  {data.treatments.map((tr) => (
+                    <div key={tr.id} className="cv-vet-item">
+                      <strong>{tr.name}</strong>
+                      <span>
+                        {[
+                          tr.dosage,
+                          `მიცემულია: ${formatDate(tr.administered_on, true)}`,
+                          tr.next_due_on
+                            ? `შემდეგი: ${formatDate(tr.next_due_on, true)}`
+                            : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </span>
+                      {tr.notes && <small>{tr.notes}</small>}
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
           </div>
+        </Dialog>
+      )}
+
+      {tagModalOpen && (
+        <Dialog
+          title={`${pet.name} — დამცავი QR საყელო`}
+          wide
+          busy={tagBusy}
+          onClose={() => setTagModalOpen(false)}
+        >
+          <form
+            className="form-stack"
+            onSubmit={(event) => void handleSaveTag(event)}
+          >
+            <p className="modal-description">
+              საჯარო QR გვერდზე გამოჩნდება მხოლოდ აქ მითითებული საკონტაქტო
+              მონაცემები. შენი პირადი ჩანაწერები და მისამართი დაფარული რჩება.
+            </p>
+            <fieldset disabled={tagBusy}>
+              <div className="form-columns">
+                <label className="field">
+                  პატრონის სახელი
+                  <input
+                    value={tagOwnerName}
+                    onChange={(event) => setTagOwnerName(event.target.value)}
+                    required
+                    maxLength={100}
+                    pattern=".*\S.*"
+                    placeholder="მაგ: მარიამი"
+                  />
+                </label>
+                <label className="field">
+                  საკონტაქტო ტელეფონი
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    value={tagPhone}
+                    onChange={(event) => setTagPhone(event.target.value)}
+                    required
+                    maxLength={32}
+                    placeholder="+995 599 12 34 56"
+                  />
+                </label>
+              </div>
+              <div className="form-columns">
+                <label className="field">
+                  სათადარიგო ნომერი{" "}
+                  <span className="optional">არასავალდებულო</span>
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    value={tagAltPhone}
+                    onChange={(event) => setTagAltPhone(event.target.value)}
+                    maxLength={32}
+                    placeholder="ოჯახის წევრის ნომერი"
+                  />
+                </label>
+                <label className="field">
+                  ქალაქი / უბანი{" "}
+                  <span className="optional">არასავალდებულო</span>
+                  <input
+                    value={tagCity}
+                    onChange={(event) => setTagCity(event.target.value)}
+                    maxLength={120}
+                    placeholder="მაგ: თბილისი, ვაკე"
+                  />
+                </label>
+              </div>
+              <label className="field">
+                მნიშვნელოვანი სამედიცინო შენიშვნა / ალერგია{" "}
+                <span className="optional">არასავალდებულო</span>
+                <textarea
+                  rows={2}
+                  maxLength={600}
+                  value={tagMedical}
+                  onChange={(event) => setTagMedical(event.target.value)}
+                  placeholder="მაგ: სჭირდება ინსულინი ან არ შეიძლება ქათმის ხორცი"
+                />
+              </label>
+              <label className="field">
+                დამატებითი შეტყობინება / ჯილდო მპოვნელისთვის{" "}
+                <span className="optional">არასავალდებულო</span>
+                <input
+                  maxLength={300}
+                  value={tagReward}
+                  onChange={(event) => setTagReward(event.target.value)}
+                  placeholder="მაგ: მპოვნელს ელოდება მადლიერება და ჯილდო"
+                />
+              </label>
+              <label className="security-check-row">
+                <input
+                  type="checkbox"
+                  checked={tagActive}
+                  onChange={(event) => setTagActive(event.target.checked)}
+                />
+                <span>
+                  <strong>QR ბარათი აქტიურია</strong>
+                  <small>საყელოს დასკანერებისას გაიხსნება საჯარო ბარათი</small>
+                </span>
+              </label>
+              <label className="security-check-row">
+                <input
+                  type="checkbox"
+                  checked={tagLostMode}
+                  onChange={(event) => {
+                    setTagLostMode(event.target.checked);
+                    if (event.target.checked) setTagActive(true);
+                  }}
+                />
+                <span>
+                  <strong>SOS · დაკარგვის რეჟიმი</strong>
+                  <small>
+                    აჩვენებს წითელ საგანგებო გაფრთხილებას ბარათის თავში
+                  </small>
+                </span>
+              </label>
+            </fieldset>
+            {tagError && <ErrorNotice message={tagError} />}
+            {tagNotice && (
+              <p className="success-notice" role="status">
+                {tagNotice}
+              </p>
+            )}
+            <div className="modal-actions">
+              {data.petTag && (
+                <Button
+                  type="button"
+                  variant="danger"
+                  disabled={tagBusy}
+                  onClick={() => void handleDeleteTag()}
+                >
+                  <Trash2 size={15} />
+                  წაშლა
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={tagBusy}
+                onClick={() => setTagModalOpen(false)}
+              >
+                დახურვა
+              </Button>
+              <Button type="submit" busy={tagBusy}>
+                შენახვა
+                <ArrowRight size={17} />
+              </Button>
+            </div>
+          </form>
         </Dialog>
       )}
 

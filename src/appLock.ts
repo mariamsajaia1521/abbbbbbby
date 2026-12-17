@@ -9,9 +9,37 @@ export type AppLockConfig = {
 };
 
 const STORAGE_PREFIX = "petlog.applock.";
+const PROMPT_PREFIX = "petlog.applock.prompted.";
 
 function storageKey(uid: string): string {
   return `${STORAGE_PREFIX}${uid}`;
+}
+
+export function hasLockPromptCompleted(uid: string): boolean {
+  if (!uid || typeof window === "undefined") return true;
+  try {
+    return window.localStorage.getItem(`${PROMPT_PREFIX}${uid}`) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function markLockPromptCompleted(uid: string): void {
+  if (!uid || typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(`${PROMPT_PREFIX}${uid}`, "1");
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function clearLockPromptCompleted(uid: string): void {
+  if (!uid || typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(`${PROMPT_PREFIX}${uid}`);
+  } catch {
+    // ignore storage errors
+  }
 }
 
 function bytesToHex(bytes: Uint8Array): string {
