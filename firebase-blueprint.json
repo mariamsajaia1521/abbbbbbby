@@ -332,6 +332,49 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SosAlert": {
+      "title": "SosAlert",
+      "description": "Community-wide active lost-pet SOS alert broadcast to verified PetLog users",
+      "type": "object",
+      "properties": {
+        "owner_id": { "type": "string" },
+        "pet_id": { "type": "string" },
+        "tag_id": { "type": "string" },
+        "pet_name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "species": { "type": "string", "enum": ["dog", "cat"] },
+        "breed": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "age_text": { "type": "string", "maxLength": 60 },
+        "owner_name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "contact_phone": { "type": "string", "minLength": 7, "maxLength": 32 },
+        "city": { "type": "string", "maxLength": 120 },
+        "medical_note": { "type": "string", "maxLength": 600 },
+        "reward_note": { "type": "string", "maxLength": 300 },
+        "photo_data_url": { "type": "string", "maxLength": 180000 },
+        "active": { "type": "boolean" },
+        "lost_since": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "owner_id",
+        "pet_id",
+        "tag_id",
+        "pet_name",
+        "species",
+        "breed",
+        "age_text",
+        "owner_name",
+        "contact_phone",
+        "city",
+        "medical_note",
+        "reward_note",
+        "photo_data_url",
+        "active",
+        "lost_since",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -382,6 +425,10 @@
     "/pet_tags/{tagId}": {
       "schema": { "$ref": "#/entities/PetTag" },
       "description": "QR anti-loss collar tag cards (unguessable single-doc public read when active)"
+    },
+    "/sos_alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/SosAlert" },
+      "description": "Community lost-pet SOS alerts readable by verified PetLog users"
     }
   }
 }

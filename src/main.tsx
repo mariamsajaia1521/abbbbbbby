@@ -63,3 +63,26 @@ if ("serviceWorker" in navigator) {
     )
     .catch(() => {});
 }
+
+// Keep screen at fixed 1:1 scale on iPhone/Android (allow multi-touch only inside Leaflet map)
+if (typeof document !== "undefined") {
+  const blockPinch = (event: Event) => {
+    const target = event.target;
+    if (target instanceof Element && target.closest(".leaflet-container")) {
+      return;
+    }
+    event.preventDefault();
+  };
+  document.addEventListener("gesturestart", blockPinch, { passive: false });
+  document.addEventListener("gesturechange", blockPinch, { passive: false });
+  document.addEventListener("gestureend", blockPinch, { passive: false });
+  document.addEventListener(
+    "touchmove",
+    (event) => {
+      if (event.touches.length > 1) {
+        blockPinch(event);
+      }
+    },
+    { passive: false },
+  );
+}

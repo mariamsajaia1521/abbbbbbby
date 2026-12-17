@@ -138,6 +138,26 @@ export type PetTag = {
   created_at: string;
   updated_at: string;
 };
+export type SosAlert = {
+  id: string;
+  owner_id: string;
+  pet_id: string;
+  tag_id: string;
+  pet_name: string;
+  species: Species;
+  breed: string;
+  age_text: string;
+  owner_name: string;
+  contact_phone: string;
+  city: string;
+  medical_note: string;
+  reward_note: string;
+  photo_data_url: string | null;
+  active: boolean;
+  lost_since: string;
+  created_at: string;
+  updated_at: string;
+};
 export type Profile = { id: string; display_name: string; created_at: string };
 export type PetData = {
   vaccinations: Vaccination[];

@@ -5,12 +5,14 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
   type Timestamp,
+  type Unsubscribe,
 } from "firebase/firestore";
 import { ageLabel, ageMonths } from "./dates";
 import { routeDistance } from "./domain";
@@ -30,6 +32,7 @@ import type {
   PetTag,
   Profile,
   RoutePoint,
+  SosAlert,
   Treatment,
   TreatmentKind,
   Vaccination,
@@ -452,6 +455,9 @@ export async function deletePet(pet: Pet): Promise<void> {
       ...memSnap.docs.map((item) => deleteDoc(item.ref)),
       ...walkSnap.docs.map((item) => deleteDoc(item.ref)),
       ...tagSnap.docs.map((item) => deleteDoc(item.ref)),
+      ...tagSnap.docs.map((item) =>
+        deleteDoc(doc(db, "sos_alerts", item.id)).catch(() => undefined),
+      ),
       ...voucherSnap.docs
         .filter((item) => item.data().status === "active")
         .map((item) =>
@@ -979,7 +985,7 @@ export async function savePetTag(
       });
     }
     const nowIso = new Date().toISOString();
-    return {
+    const savedTag: PetTag = {
       id: docId,
       owner_id: owner,
       pet_id: pet.id,
@@ -987,6 +993,8 @@ export async function savePetTag(
       created_at: existing?.created_at || nowIso,
       updated_at: nowIso,
     };
+    await syncSosAlertForTag(savedTag);
+    return savedTag;
   } catch (error) {
     handleFirestoreError(
       error,
@@ -996,10 +1004,115 @@ export async function savePetTag(
   }
 }
 
+async function syncSosAlertForTag(tag: PetTag): Promise<void> {
+  const alertRef = doc(db, "sos_alerts", tag.id);
+  const path = `sos_alerts/${tag.id}`;
+  if (!tag.active || !tag.lost_mode) {
+    try {
+      await deleteDoc(alertRef);
+    } catch {
+      // Ignore when alert document does not exist
+    }
+    return;
+  }
+  try {
+    const existingSnap = await getDoc(alertRef);
+    const prev = existingSnap.exists() ? existingSnap.data() : null;
+    const lostSince =
+      prev && prev.active === true && typeof prev.lost_since === "string"
+        ? prev.lost_since
+        : new Date().toISOString();
+    const payload = {
+      pet_name: tag.pet_name,
+      species: tag.species,
+      breed: tag.breed,
+      age_text: tag.age_text,
+      owner_name: tag.owner_name,
+      contact_phone: tag.emergency_phone,
+      city: tag.city,
+      medical_note: tag.medical_note,
+      reward_note: tag.reward_note,
+      photo_data_url: tag.photo_data_url,
+      active: true,
+      lost_since: lostSince,
+    };
+    if (existingSnap.exists()) {
+      await updateDoc(alertRef, {
+        ...payload,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(alertRef, {
+        owner_id: tag.owner_id,
+        pet_id: tag.pet_id,
+        tag_id: tag.id,
+        ...payload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeCommunitySosAlerts(
+  onAlerts: (alerts: SosAlert[]) => void,
+  onError?: (error: unknown) => void,
+): Unsubscribe {
+  const path = "sos_alerts";
+  const q = query(
+    collection(db, path),
+    where("active", "==", true),
+    limit(25),
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const alerts: SosAlert[] = snapshot.docs
+        .map((item) => {
+          const raw = item.data();
+          return {
+            id: item.id,
+            owner_id: String(raw.owner_id || ""),
+            pet_id: String(raw.pet_id || ""),
+            tag_id: String(raw.tag_id || item.id),
+            pet_name: String(raw.pet_name || ""),
+            species: (raw.species === "cat" ? "cat" : "dog") as Pet["species"],
+            breed: String(raw.breed || ""),
+            age_text: String(raw.age_text || ""),
+            owner_name: String(raw.owner_name || ""),
+            contact_phone: String(raw.contact_phone || ""),
+            city: String(raw.city || ""),
+            medical_note: String(raw.medical_note || ""),
+            reward_note: String(raw.reward_note || ""),
+            photo_data_url: raw.photo_data_url
+              ? String(raw.photo_data_url)
+              : null,
+            active: Boolean(raw.active),
+            lost_since: String(raw.lost_since || toIso(raw.updatedAt)),
+            created_at: toIso(raw.createdAt),
+            updated_at: toIso(raw.updatedAt),
+          };
+        })
+        .sort((a, b) => b.lost_since.localeCompare(a.lost_since));
+      onAlerts(alerts);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped);
+      }
+    },
+  );
+}
+
 export async function deletePetTag(tagId: string): Promise<void> {
   ownerId();
   const path = `pet_tags/${tagId}`;
   try {
+    await deleteDoc(doc(db, "sos_alerts", tagId)).catch(() => undefined);
     await deleteDoc(doc(db, "pet_tags", tagId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);

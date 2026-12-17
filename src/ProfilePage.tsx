@@ -51,13 +51,8 @@ import {
   Photo,
   SectionHead,
 } from "./components/UI";
+import { buildPublicTagUrl, isPrivatePreviewHost } from "./tagUrl";
 import type { Pet, PetData, Profile } from "./types";
-
-function buildTagUrl(tagId: string): string {
-  const base = import.meta.env.BASE_URL || "/";
-  const normalizedBase = base.endsWith("/") ? base : `${base}/`;
-  return `${window.location.origin}${normalizedBase}?tag=${encodeURIComponent(tagId)}`;
-}
 
 export function ProfilePage({
   pet,
@@ -252,7 +247,7 @@ export function ProfilePage({
       await onRefresh();
       setTagNotice(
         nextLost
-          ? "SOS დაკარგვის რეჟიმი ჩართულია!"
+          ? "SOS რეჟიმი ჩართულია! შეტყობინება გაეგზავნა PetLog-ის ყველა მომხმარებელს."
           : "SOS დაკარგვის რეჟიმი გამორთულია.",
       );
     } catch (cause) {
@@ -289,7 +284,7 @@ export function ProfilePage({
 
   async function handleCopyTagLink() {
     if (!data.petTag) return;
-    const url = buildTagUrl(data.petTag.id);
+    const url = buildPublicTagUrl(data.petTag.id);
     try {
       await navigator.clipboard.writeText(url);
       setCopiedTag(true);
@@ -599,8 +594,9 @@ export function ProfilePage({
             <div className="collar-tag-preview-row">
               <div className="collar-qr-box">
                 <QRCodeSVG
+                  key={data.petTag.id}
                   ref={qrSvgRef}
-                  value={buildTagUrl(data.petTag.id)}
+                  value={buildPublicTagUrl(data.petTag.id)}
                   size={128}
                   level="M"
                   marginSize={1}
@@ -608,9 +604,20 @@ export function ProfilePage({
                 />
               </div>
               <div className="collar-tag-meta">
-                <strong>{data.petTag.owner_name}</strong>
+                <strong>
+                  {pet.name} · {data.petTag.owner_name}
+                </strong>
                 <span>{data.petTag.emergency_phone}</span>
                 {data.petTag.city && <small>{data.petTag.city}</small>}
+                <small className="collar-tag-id-line">
+                  ინდივიდუალური კოდი: #{data.petTag.id.slice(0, 8)}
+                </small>
+                {isPrivatePreviewHost() && (
+                  <small className="collar-public-hint">
+                    სკანირებისთვის გამოიყენება საჯარო მისამართი:{" "}
+                    {buildPublicTagUrl(data.petTag.id)}
+                  </small>
+                )}
                 <div className="collar-tag-buttons">
                   <Button
                     type="button"

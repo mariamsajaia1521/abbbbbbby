@@ -12,7 +12,13 @@ import {
   signOut,
   type User,
 } from "firebase/auth";
-import { getPetData, getPets, getProfile, saveProfile } from "./api";
+import {
+  getPetData,
+  getPets,
+  getProfile,
+  saveProfile,
+  subscribeCommunitySosAlerts,
+} from "./api";
 import {
   hasLockPromptCompleted,
   loadLockConfig,
@@ -43,7 +49,21 @@ import {
   Skeleton,
 } from "./components/UI";
 import {
+  ensureNotifyWorkerRegistered,
+  getBrowserNotificationState,
+  loadPushedSosKeys,
+  loadSeenSosKeys,
+  markSosAlertsPushed,
+  markSosAlertsSeen,
+  requestBrowserNotifications,
+  sendSosSystemNotification,
+  sosAlertKey,
+  type BrowserNotificationState,
+} from "./notifications";
+import { LiveSosBanner, NotificationsDialog } from "./SosNotifications";
+import {
   ArrowRight,
+  Bell,
   Camera,
   Heart,
   HeartPulse,
@@ -63,6 +83,7 @@ import {
   type Pet,
   type PetData,
   type Profile,
+  type SosAlert,
 } from "./types";
 import { useWalkTracker } from "./useWalkTracker";
 
@@ -421,11 +442,56 @@ function Workspace({
   const [lockSetupOpen, setLockSetupOpen] = useState<boolean>(
     () => !loadLockConfig(user.uid) && !hasLockPromptCompleted(user.uid),
   );
+  const [sosAlerts, setSosAlerts] = useState<SosAlert[]>([]);
+  const [seenSosKeys, setSeenSosKeys] = useState<Set<string>>(() =>
+    loadSeenSosKeys(user.uid),
+  );
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [dismissedBannerKey, setDismissedBannerKey] = useState("");
+  const [notifPermission, setNotifPermission] =
+    useState<BrowserNotificationState>(getBrowserNotificationState);
+  const [notifBusy, setNotifBusy] = useState(false);
+  const notificationsOpenRef = useRef(false);
+  notificationsOpenRef.current = notificationsOpen;
   const hiddenAtRef = useRef<number | null>(null);
   const sequence = useRef(0);
   const currentPetRef = useRef(pet.id);
   currentPetRef.current = pet.id;
   const heading = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (getBrowserNotificationState() === "granted") {
+      void ensureNotifyWorkerRegistered();
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!user.uid || !user.emailVerified) return;
+    const unsubscribe = subscribeCommunitySosAlerts(
+      (alerts) => {
+        setSosAlerts(alerts);
+        if (notificationsOpenRef.current) {
+          setSeenSosKeys(markSosAlertsSeen(user.uid, alerts));
+        }
+        const pushed = loadPushedSosKeys(user.uid);
+        const freshKeys: string[] = [];
+        for (const alert of alerts) {
+          const key = sosAlertKey(alert);
+          if (!pushed.has(key)) {
+            freshKeys.push(key);
+            void sendSosSystemNotification(alert);
+          }
+        }
+        if (freshKeys.length > 0) {
+          markSosAlertsPushed(user.uid, freshKeys);
+        }
+      },
+      () => {
+        // Structured Firestore error already logged by subscribeCommunitySosAlerts
+      },
+    );
+    return () => unsubscribe();
+  }, [user.uid, user.emailVerified]);
 
   useEffect(() => {
     const onVisibility = () => {
@@ -547,6 +613,7 @@ function Workspace({
           )}
           {page === "profile" && (
             <ProfilePage
+              key={pet.id}
               pet={pet}
               data={data}
               user={user}
@@ -581,6 +648,44 @@ function Workspace({
     );
   const primaryVet = data.vets[0];
   const vetCallHref = primaryVet ? phoneHref(primaryVet.phone) : null;
+  const unreadSosCount = sosAlerts.filter(
+    (alert) => !seenSosKeys.has(sosAlertKey(alert)),
+  ).length;
+  const bannerAlert =
+    sosAlerts.find(
+      (alert) =>
+        alert.owner_id !== user.uid &&
+        sosAlertKey(alert) !== dismissedBannerKey,
+    ) ||
+    sosAlerts.find(
+      (alert) =>
+        !seenSosKeys.has(sosAlertKey(alert)) &&
+        sosAlertKey(alert) !== dismissedBannerKey,
+    ) ||
+    null;
+
+  function openNotifications() {
+    setNotificationsOpen(true);
+    setNotifPermission(getBrowserNotificationState());
+    if (sosAlerts.length > 0) {
+      setSeenSosKeys(markSosAlertsSeen(user.uid, sosAlerts));
+    }
+  }
+
+  async function handleEnableNotifications() {
+    if (notifBusy) return;
+    setNotifBusy(true);
+    try {
+      const next = await requestBrowserNotifications();
+      setNotifPermission(next);
+      if (next === "granted") {
+        setToast("მოწყობილობის ნოთიფიქეიშენები ჩართულია.");
+      }
+    } finally {
+      setNotifBusy(false);
+    }
+  }
+
   return (
     <div className="app-shell">
       <a
@@ -662,6 +767,23 @@ function Workspace({
             <strong>{pages.find((item) => item.id === page)?.label}</strong>
           </div>
           <div className="topbar-actions">
+            <button
+              type="button"
+              className={`icon-button notif-bell-btn ${
+                sosAlerts.length > 0 ? "has-sos" : ""
+              }`}
+              aria-label={`შეტყობინებები${
+                unreadSosCount > 0 ? ` (${unreadSosCount} წაუკითხავი)` : ""
+              }`}
+              onClick={openNotifications}
+            >
+              <Bell size={18} />
+              {(unreadSosCount > 0 || sosAlerts.length > 0) && (
+                <span className="notif-bell-badge">
+                  {unreadSosCount > 0 ? unreadSosCount : sosAlerts.length}
+                </span>
+              )}
+            </button>
             {vetCallHref && primaryVet && (
               <a
                 className="topbar-vet-call"
@@ -715,6 +837,14 @@ function Workspace({
           ref={heading}
           tabIndex={-1}
         >
+          {bannerAlert && (
+            <LiveSosBanner
+              alert={bannerAlert}
+              isOwnPet={bannerAlert.owner_id === user.uid}
+              onOpenTag={onPreviewTag}
+              onDismiss={() => setDismissedBannerKey(sosAlertKey(bannerAlert))}
+            />
+          )}
           {content}
           <footer className="workspace-footer">
             <span>პატარა მეგობარი. მთელი სიყვარული.</span>
@@ -797,6 +927,18 @@ function Workspace({
             );
           }}
           onClose={() => setLockSetupOpen(false)}
+        />
+      )}
+      {notificationsOpen && (
+        <NotificationsDialog
+          alerts={sosAlerts}
+          currentUserId={user.uid}
+          seenKeys={seenSosKeys}
+          notifPermission={notifPermission}
+          notifBusy={notifBusy}
+          onRequestNotif={handleEnableNotifications}
+          onOpenTag={onPreviewTag}
+          onClose={() => setNotificationsOpen(false)}
         />
       )}
       {locked && lockConfig && (

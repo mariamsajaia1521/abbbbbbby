@@ -558,5 +558,84 @@ service cloud.firestore {
         ]);
       allow delete: if isValidId(tagId) && isOwner(existing().owner_id);
     }
+
+    function ownsTag(tagId) {
+      return isValidId(tagId) &&
+        exists(/databases/$(database)/documents/pet_tags/$(tagId)) &&
+        get(/databases/$(database)/documents/pet_tags/$(tagId)).data.owner_id == request.auth.uid;
+    }
+
+    function isValidSosAlert(data) {
+      return data.keys().hasAll([
+          'owner_id', 'pet_id', 'tag_id', 'pet_name', 'species', 'breed',
+          'age_text', 'owner_name', 'contact_phone', 'city', 'medical_note',
+          'reward_note', 'photo_data_url', 'active', 'lost_since',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'owner_id', 'pet_id', 'tag_id', 'pet_name', 'species', 'breed',
+          'age_text', 'owner_name', 'contact_phone', 'city', 'medical_note',
+          'reward_note', 'photo_data_url', 'active', 'lost_since',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.owner_id == request.auth.uid &&
+        isValidId(data.pet_id) &&
+        isValidId(data.tag_id) &&
+        isNonEmptyString(data.pet_name, 1, 60) &&
+        data.species in ['dog', 'cat'] &&
+        isNonEmptyString(data.breed, 1, 100) &&
+        data.age_text is string &&
+        data.age_text.size() <= 60 &&
+        isNonEmptyString(data.owner_name, 1, 100) &&
+        isNonEmptyString(data.contact_phone, 7, 32) &&
+        data.city is string &&
+        data.city.size() <= 120 &&
+        data.medical_note is string &&
+        data.medical_note.size() <= 600 &&
+        data.reward_note is string &&
+        data.reward_note.size() <= 300 &&
+        (data.photo_data_url == null || (
+          data.photo_data_url is string &&
+          data.photo_data_url.size() >= 24 &&
+          data.photo_data_url.size() <= 180000 &&
+          data.photo_data_url.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$')
+        )) &&
+        data.active is bool &&
+        isNonEmptyString(data.lost_since, 1, 40) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /sos_alerts/{alertId} {
+      allow get: if isValidId(alertId) && isVerified() && (
+        existing().active == true || existing().owner_id == request.auth.uid
+      );
+      allow list: if isVerified() && (
+        existing().active == true || existing().owner_id == request.auth.uid
+      );
+      allow create: if isValidId(alertId) &&
+        alertId.size() >= 16 &&
+        isVerified() &&
+        isValidSosAlert(incoming()) &&
+        incoming().tag_id == alertId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        ownsPet(incoming().pet_id) &&
+        ownsTag(incoming().tag_id);
+      allow update: if isValidId(alertId) &&
+        isOwner(existing().owner_id) &&
+        isValidSosAlert(incoming()) &&
+        incoming().owner_id == existing().owner_id &&
+        incoming().pet_id == existing().pet_id &&
+        incoming().tag_id == existing().tag_id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'pet_name', 'species', 'breed', 'age_text', 'owner_name',
+          'contact_phone', 'city', 'medical_note', 'reward_note',
+          'photo_data_url', 'active', 'lost_since', 'updatedAt'
+        ]);
+      allow delete: if isValidId(alertId) && isOwner(existing().owner_id);
+    }
   }
 }
